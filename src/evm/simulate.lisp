@@ -38,9 +38,9 @@
                (setf (eita.state::acct-nonce tb b) (eita.state::acct-nonce saved a)
                      (eita.state::acct-balance tb b) (eita.state::acct-balance saved a))
                (let ((c (eita.state::acct-code-entry saved a))) (when c (setf (eita.state::acct-code tb b) c)))
-               (setf (eita.state::acct-bits tb b)     ; existence mark, wiped; not the per-tx sets
-                     (logior (eita.state::acct-bits tb b)
-                             (logand (eita.state::acct-bits saved a) (logior eita.state::+acct-marked+ eita.state::+acct-wiped+)))))
+               (setf (eita.state::acct-bits tb b)     ; the existence mark only: SAVED's WIPED bit stays SAVED's
+                     (logior (eita.state::acct-bits tb b)  ; (the slot hook reads it there, below its present slots);
+                             (logand (eita.state::acct-bits saved a) eita.state::+acct-marked+))))  ; the overlay's is the simulation's own wipes
              (when fault-acct (funcall fault-acct addr)))))
      (lambda (addr slot)                              ; slot: SAVED's, 0 under a wipe, else the tiers
        (let ((a (eita.state::acct-table-find saved addr)))
