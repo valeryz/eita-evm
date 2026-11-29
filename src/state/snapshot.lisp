@@ -204,7 +204,7 @@
 
 ;;; ---------------------------------------------------------------- reader
 
-(defstruct (mapping (:constructor %make-mapping)) sap len (released 0))
+(defstruct (mapping (:constructor %make-mapping)) sap len (released 0) (advice 0))   ; ADVICE: at rest
 
 ;;; A sequential scan of a mapped file leaves every page it passed resident in this
 ;;; process: clean file pages, which the kernel can reclaim, but which count toward RSS
@@ -215,7 +215,14 @@
 ;;; Darwin ignores MADV_DONTNEED on a file mapping (the pages stay in RSS); there
 ;;; msync(MS_INVALIDATE) drops a read-only mapping's clean pages instead (a no-op on Linux).
 ;;; Advice only: what is read never depends on it (a released page refaults the same bytes).
+;;; A version 2 file is read in hashed key order: a point lookup touches one record of
+;;; 96-128 bytes on a page nothing else nearby will want. At rest its mappings are
+;;; MADV_RANDOM, so a fault reads that page and not the kernel's read-ahead window (about
+;;; 128 KB on Linux): without it the window's pages fill the page cache and push out the
+;;; pages lookups do reuse. A scan switches the mapping to MADV_SEQUENTIAL and, when it is
+;;; done (`release-all`), back to the mapping's advice at rest.
 (defconstant +release-step+ (* 64 1024 1024))
+(defconstant +madv-random+ 1)           ; Linux and Darwin alike
 (defconstant +madv-sequential+ 2)       ; Linux and Darwin alike
 (defconstant +madv-dontneed+ 4)         ; Linux and Darwin alike
 (defconstant +ms-invalidate+ 2)         ; Darwin
@@ -259,10 +266,16 @@
     (release-range m (mapping-released m) off)
     (setf (mapping-released m) (logandc2 off (1- (sb-posix:getpagesize))))))
 
+(defun advise-random (m)
+  "M is read by point lookups: from now on, at rest, a fault reads only its own page."
+  (when m (setf (mapping-advice m) +madv-random+) (advise m 0 (mapping-len m) +madv-random+)))
+
 (defun release-all (m)
-  "A scan of M is done: release all of it, and restart the watermark for the next one."
+  "A scan of M is done: release all of it, restart the watermark for the next one, and
+   put M back to its advice at rest."
   (when m
     (release-range m 0 (mapping-len m))
+    (advise m 0 (mapping-len m) (mapping-advice m))
     (setf (mapping-released m) 0)))
 
 (defun map-file (path)
@@ -360,6 +373,7 @@
               (t (fences))))
           (when (snap-layer-p s)
             (let ((b (build-bloom s))) (setf (snap-bloom s) b)))
+          (when v2 (mapc #'advise-random (list (snap-acct s) (snap-slot-map s) (snap-code-map s) (snap-code-idx s))))
           s)))))
 
 (defun snap-kind-p (m kind)
@@ -608,6 +622,7 @@
   "FN (codehash offset length sap) for every code blob, in codehash order; the bytes are
    at SAP+OFFSET (no copy)."
   (let ((isap (mapping-sap (snap-code-idx s))) (csap (mapping-sap (snap-code-map s))))
+    (advise-sequential (snap-code-idx s)) (advise-sequential (snap-code-map s))
     (dotimes (i (snap-n-codes s))
       (let* ((off (sap-be isap (+ +header+ (* i 40) 32) 8))
              (len (sap-be csap (+ +header+ off 32) 4)))
@@ -1637,6 +1652,7 @@
   (let* ((srcs (append layers (and base (list base))))
          (w (make-writer tmpdir chain-id block root :parent parent
                          :expect (list (reduce #'+ srcs :key #'snap-n-accounts) (reduce #'+ srcs :key #'snap-n-slots)))))
+    (when base (advise-sequential (snap-acct base)) (advise-sequential (snap-slot-map base)))
     (compose-accounts-2
      layers base nil nil
      (lambda (s o) (writer-record w :storage s o))
