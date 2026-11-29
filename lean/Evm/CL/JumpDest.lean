@@ -13,7 +13,7 @@
       is likewise folded over all four limbs.)
    2. **Bounds.** The low limb is compared with `code_size`.
    3. **Valid-JUMPDEST map.** The spec's `valid_jump_destinations` (EELS
-      `vm/runtime.py`, `Runtime.validJumpDests` here) skips PUSH immediates, so a
+      `vm/runtime.py`, `Runtime.isJumpDest` here) skips PUSH immediates, so a
       0x5b that is PUSH data is not a destination. The host builds a
       valid-JUMPDEST map per frame (`eita_jumpdest_map`, EvmState #136,
       `Mach.jumpDest`) and the ops test the map byte, never `code[dest]`. A
@@ -182,12 +182,16 @@ def tx117InitCode : ByteArray :=
   ⟨#[0x68, 0x5b, 0x60, 0xaa, 0x60, 0x00, 0x60, 0x00, 0xa1, 0x00, 0x60, 0x01, 0x56]⟩
 
 /-- Offset 1 holds the JUMPDEST byte… -/
-theorem tx117_byte1_is_0x5b : tx117InitCode.get! 1 = 0x5b := by native_decide
+theorem tx117_byte1_is_0x5b : tx117InitCode.get! 1 = 0x5b := by decide
 
 /-- …and the spec has no valid destination in that code at all: the 0x5b is the
     first byte of the PUSH9 immediate. -/
-theorem tx117_has_no_jumpdests :
-    Evm.Frontier.Vm.Runtime.validJumpDests tx117InitCode = [] := by native_decide
+theorem tx117_has_no_jumpdests (pc : Nat) :
+    Evm.Frontier.Vm.Runtime.isJumpDest tx117InitCode pc = false := by
+  have h : Evm.Frontier.Vm.Runtime.jumpDestFlags tx117InitCode.data.toList 0 =
+      List.replicate 13 false := by decide
+  rw [Evm.Frontier.Vm.Runtime.isJumpDest, h, List.getD_eq_getElem?_getD, List.getElem?_replicate]
+  split <;> rfl
 
 /-- **The byte test is wrong on the mainnet witness**: it jumps to 1 and runs
     on; the map test traps. -/
@@ -195,6 +199,6 @@ theorem byte_test_is_wrong :
     ∃ (m : Mach),
       (jumpValidateByteTest m).pcReg = 1 ∧ (jumpValidateByteTest m).trap = false ∧
       ((Op.jumpValidate).denote m).trap = true := by
-  refine ⟨machFor (AsmCore.U256.ofScalar 1) tx117InitCode, ?_, ?_, ?_⟩ <;> native_decide
+  refine ⟨machFor (AsmCore.U256.ofScalar 1) tx117InitCode, ?_, ?_, ?_⟩ <;> decide
 
 end Evm.CL.JumpDest
