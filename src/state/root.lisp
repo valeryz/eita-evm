@@ -841,6 +841,8 @@
   "(values root-bytes n-accounts n-slots) of the version 2 base S under the version 2
    layers LS (newest first): the state the stack reads as (Lean `view`, S1 applied)."
   (let ((na 0) (ns 0) (lock (sb-thread:make-mutex)))
+    (eita.state.snapshot:advise-sequential (eita.state.snapshot:snap-acct s))   ; each range is a scan
+    (eita.state.snapshot:advise-sequential (eita.state.snapshot:snap-slot-map s))
     (flet ((feed (st g w)
              (declare (ignore w))
              (let ((sst (make-stack-trie 0)) (key (make-array 32 :element-type '(unsigned-byte 8))) (a 0) (n 0))

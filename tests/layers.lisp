@@ -558,6 +558,20 @@
   (check (list tag :slot-fence)
          (fence-equal (snap-slot-fence s) (build-fence (snap-slot-map s) +slot-rec-2+ 64 (snap-n-slots s))) t))
 
+(defun check-advice (tag s)
+  "Every mapping of the v2 snap S is at rest MADV_RANDOM: recorded, held by the kernel
+   (Linux: its smaps VmFlags show rr and not sr) and accepted again (madvise returns 0)."
+  (dolist (m (list (snap-acct s) (snap-slot-map s) (snap-code-map s) (snap-code-idx s)))
+    (check (list tag :advice) (mapping-advice m) +madv-random+)
+    (with-open-file (in "/proc/self/smaps" :if-does-not-exist nil)
+      (when in
+        (let ((head (format nil "~(~8,'0X~)-" (sb-sys:sap-int (mapping-sap m)))))
+          (loop for l = (read-line in nil) while l until (eql 0 (search head l)))
+          (let ((flags (loop for l = (read-line in nil) while l
+                             when (eql 0 (search "VmFlags:" l)) return (format nil "~A " l))))
+            (check (list tag :vmflags flags) (list (and (search " rr " flags) t) (search " sr " flags)) '(t nil))))))
+    (check (list tag :madvise) (advise m 0 (mapping-len m) +madv-random+) 0)))
+
 (defun v2-state-root (s)
   "The state root of the v2 base S in one pass over its records: each account's slots (a
    contiguous run, in hslot order) streamed into its storage trie, the accounts (in hkey
@@ -623,6 +637,7 @@
     (let* ((base (write-base-2 100 acc sto)) (deltas '()) (layers '()) (blk 100) (k (1+ (rnd 6)))
            (acc0 (model-copy acc)) (sto0 (model-copy sto)))
       (check-fences (list r :v2-base) base)
+      (check-advice (list r :v2-base) base)
       (check (list r :v2-base-view) (view-mismatches '() base acc sto) 0)
       (dotimes (i k)
         (let ((d (rand-delta)) (n (+ blk 10)))
@@ -630,7 +645,7 @@
           (push (cons blk d) deltas)
           (push (write-layer-2 blk n d) layers)
           (setf blk n)))
-      (dolist (l layers) (check-fences (list r :v2-layer) l))
+      (dolist (l layers) (check-fences (list r :v2-layer) l) (check-advice (list r :v2-layer) l))
       (check (list r :v2-stack-view k) (view-mismatches layers base acc sto) 0)
       (check (list r :v2-stack-mixed k) (mixed-mismatches layers base acc sto) 0)
       (let ((d (mapcar (lambda (e) (list* (first e) (append (subseq (second e) 0 2) (list +ec+ (fourth (second e)))) (cddr e)))
@@ -659,6 +674,7 @@
       (let ((tmp (snap-tmp-path *dir* blk)))
         (write-composed tmp 1 blk "0x00" layers base)
         (snap-publish *dir* blk tmp)
+        (check-advice (list r :v2-base-after-scan) base)   ; the compaction's scan put it back
         (let ((nb (open-snap (snap-path *dir* blk))))
           (check-base-2 (list r :v2-major) nb acc sto)
           (check-fences (list r :v2-major) nb)
