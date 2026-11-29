@@ -26,13 +26,17 @@ def stop : Handler := fun evm =>
     Public because the IR terminator semantics (`IR.execTerm`) and
     the spec relations (`IsJumpStep` / `IsJumpiStep`) reference this
     exact check, so handler/IR/spec agreement on jump validity is
-    definitional. Bitmap-vs-scan agreement (`jumpDestBitmap` vs
-    `validJumpDests`) is a separate, currently-unproven obligation;
-    all three layers share whichever answer this function gives. -/
+    definitional. With the bitmap `Evm.fresh` builds, it answers exactly
+    as the scan (`isValidJumpDest_of_bitmap`). -/
 def isValidJumpDest (evm : Evm) (pos : Nat) : Bool :=
   if evm.jumpDests.size = 0
   then Runtime.isJumpDest evm.message.code pos
   else Runtime.bitmapHas evm.jumpDests pos
+
+theorem isValidJumpDest_of_bitmap (evm : Evm) (pos : Nat)
+    (h : evm.jumpDests = Runtime.jumpDestBitmap evm.message.code) :
+    isValidJumpDest evm pos = Runtime.isJumpDest evm.message.code pos := by
+  unfold isValidJumpDest; rw [h, Runtime.bitmapHas_jumpDestBitmap]; simp
 
 /-- 0x56 JUMP: pop a destination; transfer control if it is a JUMPDEST. -/
 def jump : Handler := fun evm => do
