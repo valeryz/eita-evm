@@ -334,7 +334,7 @@ committed:
 
 | function | what |
 |---|---|
-| `(eita:simulate fn)` | call FN in an overlay on the state after the newest block; everything it changes is dropped when it returns |
+| `(eita:simulate fn)` | call FN in an overlay on the state after the newest block; everything it changes is dropped when it returns. Nested, an overlay on the enclosing simulation's state: its transactions see the outer writes, not a sibling's |
 | `(eita:sim-tx &key from to data value gas tip fund block)` | a transaction on the replay's own transaction path, at the next block's context; FUND tops the sender up |
 | `(eita:sim-read kind addr &optional slot)` | `:balance`, `:nonce`, `:code`, `:storage` in the overlay |
 | `(eita:sim-set kind addr …)` | `(:balance addr v)`, `:nonce`, `:code`, `(:storage addr slot v)`: a state override |

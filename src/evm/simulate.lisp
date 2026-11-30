@@ -58,10 +58,11 @@
   "Call FN (no arguments) on the state after the newest block, in an overlay that is
    dropped when FN returns: what FN's transactions (`eita:sim-tx`) and writes (`eita:sim-set`)
    change, and what they read, never reaches the world, the observers, the fact log, a layer
-   or a read set. Replay thread only, between blocks (an `:executed` handler); nested calls
-   share the outer overlay. Returns FN's values."
+   or a read set. Replay thread only, between blocks (an `:executed` handler). A nested call
+   is an overlay over the enclosing one: it reads what the enclosing simulation wrote, and
+   what it changes is dropped when it returns, so each simulation's transactions run on the
+   state it was opened on, whatever ran before it. Returns FN's values."
   (cond
-    (*simulating* (funcall fn))
     ((null *current-world*) (error "eita:simulate: no world (the replay thread, between blocks)"))
     (t
      (let* ((w *current-world*) (saved (world-accts w)) (lazy (and eita.state::*fault-account-hook* t)))
