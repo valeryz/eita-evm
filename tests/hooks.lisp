@@ -270,6 +270,7 @@
                              out))
                      (let ((r (eita:sim-tx :from from :to to :value 12345 :gas 21000)))
                        (push (list :eth (getf r :status) (getf r :gas-used) (eita:sim-read :balance to)) out))
+                     ;; ERC-20 transfer(to, 1): selector 0xa9059cbb = keccak256("transfer(address,uint256)")[0:4], then the two 32-byte arguments
                      (let* ((data (eita.core:hex->bytes (format nil "0xa9059cbb~64,'0x~64,'0x" to 1)))
                             (r (eita:sim-tx :from holder :to usdc :data data :gas 200000)))
                        (push (list :token (getf r :status) (length (getf r :logs))
@@ -277,6 +278,23 @@
                              out))
                      (eita:sim-set :storage usdc 7 #x1234)
                      (push (list :set (eita:sim-read :storage usdc 7)) out)))
+                  ;; a nested simulation is its own overlay: the same token transfer (to an
+                  ;; address with no balance: a 0 -> nonzero SSTORE, then nonzero -> nonzero
+                  ;; if the first one's write were kept) costs the same at top level, nested,
+                  ;; and nested twice in a row; the inner one reads the outer's override and
+                  ;; its own writes are gone when it returns
+                  ;; ERC-20 transfer(to, 1): selector 0xa9059cbb = keccak256("transfer(address,uint256)")[0:4], then the two 32-byte arguments
+                  (let* ((data (eita.core:hex->bytes (format nil "0xa9059cbb~64,'0x~64,'0x" to 1)))
+                         (xfer (lambda () (getf (eita:simulate (lambda () (eita:sim-tx :from holder :to usdc :data data :gas 200000))) :gas-used)))
+                         (top (funcall xfer)))
+                    (push (list* :nested top
+                                 (eita:simulate
+                                  (lambda ()
+                                    (eita:sim-set :balance to 777)
+                                    (list (funcall xfer) (funcall xfer)
+                                          (eita:simulate (lambda () (eita:sim-tx :from from :to to :value 5 :gas 21000) (eita:sim-read :balance to)))
+                                          (eita:sim-read :balance to)))))
+                          out))
                   (push (list :after (eita.state:balance-of w to) (= pre (eita.state:balance-of w holder))
                               (= pre7 (eita.state:world-storage-get w usdc 7)))
                         out))))
@@ -289,6 +307,8 @@
                (check (equal (assoc :set out) (list :set #x1234)) "storage override ~S" (assoc :set out))
                (check (equal (assoc :read out) '(:read 1 32 t)) "balanceOf ~S" (assoc :read out))
                (check (equal (assoc :after out) (list :after 0 t t)) "the world changed: ~S" (assoc :after out))
+               (let ((n (assoc :nested out)))
+                 (check (and n (equal (subseq n 1) (list (second n) (second n) (second n) 782 777))) "nested simulations ~S" n))
                (format t "  :executed + simulate: ~S; runner output identical~%" out))
              (clear))
            ;; a contract created since the world's last freeze, in a world with a colder tier (a
