@@ -270,6 +270,7 @@
                              out))
                      (let ((r (eita:sim-tx :from from :to to :value 12345 :gas 21000)))
                        (push (list :eth (getf r :status) (getf r :gas-used) (eita:sim-read :balance to)) out))
+                     ;; ERC-20 transfer(to, 1): selector 0xa9059cbb = keccak256("transfer(address,uint256)")[0:4], then the two 32-byte arguments
                      (let* ((data (eita.core:hex->bytes (format nil "0xa9059cbb~64,'0x~64,'0x" to 1)))
                             (r (eita:sim-tx :from holder :to usdc :data data :gas 200000)))
                        (push (list :token (getf r :status) (length (getf r :logs))
@@ -282,6 +283,7 @@
                   ;; if the first one's write were kept) costs the same at top level, nested,
                   ;; and nested twice in a row; the inner one reads the outer's override and
                   ;; its own writes are gone when it returns
+                  ;; ERC-20 transfer(to, 1): selector 0xa9059cbb = keccak256("transfer(address,uint256)")[0:4], then the two 32-byte arguments
                   (let* ((data (eita.core:hex->bytes (format nil "0xa9059cbb~64,'0x~64,'0x" to 1)))
                          (xfer (lambda () (getf (eita:simulate (lambda () (eita:sim-tx :from holder :to usdc :data data :gas 200000))) :gas-used)))
                          (top (funcall xfer)))
