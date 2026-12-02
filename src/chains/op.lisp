@@ -68,9 +68,10 @@
 ;;; --- Chains ------------------------------------------------------------------------------
 (defstartup *chain* (or (sb-ext:posix-getenv "EITA_CHAIN") "base"))
 (defparameter +chains+
-  '(("base"  8453 "base-mainnet")
-    ("opt"   10   "opt-mainnet")
-    ("world" 480  "worldchain-mainnet")))
+  ;; name, chain id, default public endpoint (NIL: none known; BASE_RPC_URL is required)
+  '(("base"  8453 "https://base-rpc.publicnode.com")
+    ("opt"   10   "https://optimism-rpc.publicnode.com")
+    ("world" 480  nil)))
 
 ;;; --- Predeploys (Bedrock/Spec/FeeVaults.lean, L1Block.lean) ------------------------------
 (defconstant +base-fee-vault+      #x4200000000000000000000000000000000000019)
@@ -521,9 +522,8 @@
      ;; not in the repository (9 MB for Base): docs/block-input.md says where it comes from
      :genesis-path (format nil "chains/~A/genesis.json" chain)
      :banner "OP fork by timestamp (Superchain schedule)"
-     :rpc-url (or (sb-ext:posix-getenv "BASE_RPC_URL")
-                  (let ((k (sb-ext:posix-getenv "ALCHEMY_KEY")))
-                    (and k (format nil "https://~A.g.alchemy.com/v2/~A" (third row) k))))
+     ;; BASE_RPC_URL (any OP chain) wins; else the chain's public endpoint
+     :rpc-url (or (sb-ext:posix-getenv "BASE_RPC_URL") (third row))
      ;; OP_CACHE_DIR: the supervisor's block chunks; absolute either way (a source's renames
      ;; merge with it)
      :cache-dir (merge-pathnames (let ((d (sb-ext:posix-getenv "OP_CACHE_DIR")))
