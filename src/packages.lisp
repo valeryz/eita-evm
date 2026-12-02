@@ -91,7 +91,7 @@
            #:spec-op-operator-fee #:spec-sweep-effect #:spec-tx-gas-used #:ts-refund
            #:spec-system-effect #:stream-block-begin! #:stream-checkpoint! #:stream-commit!
            #:stream-finalize! #:stream-rollback! #:touch! #:tx #:tx-access-list #:tx-auth-count
-           #:tx-auth-list #:tx-blob-hashes #:tx-chain-id #:tx-data #:tx-gas-limit
+           #:tx-auth-list #:tx-blob-hashes #:tx-chain-id #:tx-data #:tx-gas-limit #:tx-hash
            #:tx-gas-price #:tx-max-blob-fee #:tx-max-fee #:tx-max-priority #:tx-mint #:tx-nonce
            #:tx-r #:tx-s #:tx-sender #:tx-sender-recovered #:tx-source-hash #:tx-system-p #:tx-to #:tx-type #:tx-v
            #:tx-value #:verdict #:verifier-note! #:world-account-present-p))
@@ -191,10 +191,11 @@
   (:use #:cl #:cffi #:eita.native #:eita.core #:eita.evm #:eita.state #:eita.input)
   (:export
            #:*chain-header-foreign* #:*chain-id* #:*chain-spec* #:*full-state*
-           #:*receipts-unverifiable* #:*tx-receipt-extension* #:tx-envelope
+           #:*receipts-unverifiable* #:*tx-receipt-extension* #:tx-envelope #:envelope-hash
            #:*recent-headers* #:+postblock-tx+ #:+preblock-tx+ #:block-credit! #:block-ommers
            #:chain-spec-reorg-depth #:eip2935-store-parent-hash! #:ethereum-pre-block!
-           #:find-chain-spec #:header-record #:header-violation #:install-chain-spec!
+           #:fill-tx-hashes! #:find-chain-spec #:first-unverified-hash #:header-record
+           #:header-violation #:install-chain-spec!
            #:make-chain-spec #:receipts-block-begin! #:receipts-push! #:recover-senders! #:recover-tx-sender
            #:register-chain-spec #:replay-main #:run-post-block! #:run-pre-block! #:system-call
            #:verify-block-header))

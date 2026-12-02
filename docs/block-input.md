@@ -38,7 +38,8 @@ What the decoder reads (`src/input/`, `decode-block`):
   `maxFeePerBlobGas`, `authorizationList`, `chainId`, `v`/`yParity`, `r`, `s`, `hash`, and
   for OP deposits `sourceHash`, `mint`, `isSystemTx`. The sender (`from`) is not trusted:
   it is recovered from the signature and checked. The transactions are re-encoded into
-  the `transactionsRoot` the header commits to.
+  the `transactionsRoot` the header commits to, and each `hash` must be keccak of its
+  re-encoded envelope (a source without hashes fails the block, it is not stored as 0).
 - **Withdrawals** (Shanghai+): `index`, `validatorIndex`, `address`, `amount`.
 - **Uncles**: blocks that have ommers (`uncles` non-empty) need the ommer headers, in the
   wrapper's `uncles`; they pay the ommer rewards and are checked by `validate_ommers`.
