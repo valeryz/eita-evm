@@ -21,6 +21,7 @@ import Evm.IR.SymExpr
 import Evm.CL.EffectBlockProof
 import Evm.CL.EffectCallProof
 import Evm.CL.EffectCreateProof
+import Evm.CL.FrameHookProof
 import Evm.CL.EffectEndTxProof
 import Evm.CL.EffectSelfdestructProof
 import Evm.CL.EffectSettleProof
@@ -99,6 +100,9 @@ import Evm.Cancun.Vm.PrecompiledContracts
 #print axioms Evm.CL.EffectCreate.create_refines
 #print axioms Evm.CL.EffectCreate.create_spec_refines
 #print axioms Evm.CL.EffectCreate.finish_refines
+#print axioms Evm.CL.FrameHook.call_failure_keeps_hook
+#print axioms Evm.CL.FrameHook.create_failure_keeps_hook
+#print axioms Evm.CL.FrameHook.arc_call_failure_keeps_blocklist_warm
 #print axioms Evm.CL.EffectEndTx.endTx_refines
 #print axioms Evm.CL.EffectSelfdestruct.selfdestruct_refines
 #print axioms Evm.CL.EffectSettle.settle_refines
