@@ -113,7 +113,7 @@
            #:drop-stale-rootouts! #:fault-account! #:fault-slot! #:finish-anchors!
            #:genesis-base! #:hot-over-budget-p #:layer-due-p #:load-genesis-alloc #:make-world
            #:map-accts #:mpt-post-block-hook #:mpt-stop-worker #:nonce-clear! #:nonce-of
-           #:populate-world #:prune-dumps! #:resume-stack! #:rollback-to! #:root-check!
+           #:populate-world #:prune-dumps! #:queue-root-check! #:resume-stack! #:rollback-to! #:root-check! #:root-strip-0x
            #:root-check-poll! #:snapshot-dir
            #:stack-composition #:stop-background! #:storage-of #:u256 #:with-acct #:world
            #:world-accts #:world-state-root #:world-storage-get #:world-storage-set))
@@ -143,7 +143,7 @@
   (:use #:cl)
   (:export
            #:dumps-of #:gc-files #:gc-set #:read-anchors #:read-files #:read-points #:read-view
-           #:resolve #:resume-point #:run-gc #:run-resume))
+           #:checked-base-p #:resolve #:restart-point #:resume-point #:run-gc #:run-resume))
 
 (defpackage #:eita.mpt
   (:documentation "The Merkle-Patricia trie, mirrored from lean/Evm/Trie (receipts root, state-root oracles).")

@@ -589,6 +589,17 @@ theorem gc_keeps_resume_components {as : List Anchor} {fs : List FileEntry} {ps 
     rw [hpr]; exact List.mem_append_left _ (resume_mem_keepVerified h)
   exact ⟨p, hp, hpr, pointStatus_sealed.1 (kept_point_sealed hD hp hk hps)⟩
 
+/-- The same for the restart point (`restartPoint`, what `recovery resume` names): GC never
+    takes a component of the newest layer chain a restart maps. -/
+theorem gc_keeps_restart_components {as : List Anchor} {fs : List FileEntry} {ps : List Point}
+    {D : List Comp} (hD : ∀ c ∈ D, c ∈ gcFiles as fs ps) {r : Nat}
+    (h : restartPoint as (dumpsOf fs ps) = .block r) :
+    ∃ p ∈ ps, p.1 = r ∧ p.2 ≠ [] ∧ ∀ c ∈ p.2, (c, DumpStatus.sealed) ∈ deleteFiles D fs := by
+  obtain ⟨hs, -⟩ := restart_sound h
+  obtain ⟨p, hp, hpr, hps⟩ := mem_dumpsOf_sealed.1 hs
+  have hk : p.1 ∈ keep as (dumpsOf fs ps) := by rw [hpr]; exact restart_mem_keep h
+  exact ⟨p, hp, hpr, pointStatus_sealed.1 (kept_point_sealed hD hp hk hps)⟩
+
 end Files
 
 /-! ## Part E — a key range of the stack: `compose-range` (snapshot v2)

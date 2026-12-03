@@ -6,10 +6,12 @@
 ;;;; (docs/layered-snapshots.md, snapshot-world.lisp). An ANCHOR freezes the hot set into a
 ;;;; layer (no pause) and queues a root check of the stack at that block: state/root.lisp
 ;;;; reads the base plus the layers in a background process, and a passed check records the
-;;;; stack's composition in anchors.sexp; a resume maps the newest verified one.
+;;;; stack's composition in anchors.sexp; a restart maps the newest layer above the newest
+;;;; verified one (recovery.lisp `restart-point`).
 ;;;;
 ;;;; Env: EITA_CHECKPOINT_EVERY: the
-;;;; anchor interval; layers are frozen at four times that rate (resume and bisect points).
+;;;; anchor interval; layers are frozen at four times that rate, and at least every five
+;;;; minutes (restart and bisect points: a restart resumes from the newest one).
 
 (in-package #:eita.state)
 
@@ -85,9 +87,18 @@
 (defun anchor-due-p (n)
   (if *checkpoint-every* (or (zerop n) (zerop (mod n *checkpoint-every*))) (checkpoint-p n)))
 
+(defconstant +layer-max-seconds+ 300
+  "The longest the run goes without a layer point: a restart resumes from the newest layer
+   (recovery.lisp `restart-point`), so it re-executes at most this much of the run.")
+(defvar *last-freeze* nil "When the last layer was frozen (internal real time); NIL: not yet.")
+
 (defun layer-due-p (n)
-  "A layer point that is not an anchor: a quarter of the anchor interval."
-  (zerop (mod n (max 1 (floor (anchor-interval n) 4)))))
+  "A layer point that is not an anchor: a quarter of the anchor interval, and at least every
+   +layer-max-seconds+."
+  (let ((now (get-internal-real-time)))
+    (or (zerop (mod n (max 1 (floor (anchor-interval n) 4))))
+        (> (- now (or *last-freeze* (setf *last-freeze* now)))
+           (* +layer-max-seconds+ internal-time-units-per-second)))))
 
 (defparameter *last-good-anchor* nil)
 
@@ -388,14 +399,19 @@
    the layer is: the writer waits for them) and the hot set is frozen as the layer at N;
    with ANCHOR its root check is queued. The replay waits for neither."
   (let ((t0 (get-internal-real-time)) (hot (acct-table-faulted (world-accts world))))
+    (setf *last-freeze* t0)
     (freeze! world n expected-hex (stream-checkpoint! n))
     (let ((ms (/ (* 1000.0 (- (get-internal-real-time) t0)) internal-time-units-per-second)))
       (incf (getf *snap-stats* :freeze-ms 0) ms)
       (when (or anchor (not *tip-freeze*))
         (format t "~&[layers] block ~D frozen~:[~; (anchor)~] in ~,1F ms (~D accounts hot)~%" n anchor ms hot)
         (force-output))))
-  (when anchor
-    (setf *anchor-queue* (append *anchor-queue* (list (list n expected-hex))))))
+  (when anchor (queue-root-check! n expected-hex)))
+
+(defun queue-root-check! (n expected-hex)
+  "Block N, a layer boundary of the stack, gets its root check like an anchor's (in the
+   background, after the ones queued before it): a restart from a layer no check has read yet."
+  (setf *anchor-queue* (append *anchor-queue* (list (list n expected-hex)))))
 
 (defun root-check! (n expected-hex comps)
   "Synchronous root check of the composition COMPS at block N: the genesis anchor and an

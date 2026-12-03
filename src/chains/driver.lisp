@@ -285,16 +285,20 @@
   (every (lambda (c) (eita.state.snapshot:snap-sealed-p (eita.state.snapshot:component-path (snapshot-dir) c))) comps))
 
 (defun resume-from-anchor! (world rn)
-  "Anchored restart at RN (recovery.lisp's resume point, or an operator's bisect point):
-   the world starts empty over the composition a passed root check recorded for RN. Its
-   components' manifests must hash to the recorded hashes and their files have the sizes
-   the manifests record; the bytes are not re-read (`open-composition` :trust) — the root
-   check read exactly these files, a component is immutable once published, and the next
-   anchor's root check reads every byte again. EITA_RESUME_VERIFY=1 re-hashes them first
-   (206 GB of Ethereum base: half of a 28-minute resume). A point without a passed check (a
-   layer kept for bisecting, a copied snapshot) is resolved to its chain, its bytes
-   re-hashed, root-checked now, synchronously, and recorded before anything runs on it.
-   Returns the first block."
+  "Restart at RN (recovery.lisp's restart point, or an operator's bisect point). A point a
+   passed root check recorded: the world starts empty over that composition; its components'
+   manifests must hash to the recorded hashes and their files have the sizes the manifests
+   record; the bytes are not re-read (`open-composition` :trust) — the root check read
+   exactly these files, a component is immutable once published, and the next anchor's root
+   check reads every byte again. EITA_RESUME_VERIFY=1 re-hashes them first (206 GB of
+   Ethereum base: half of a 28-minute resume). A point without one is resolved to its chain
+   (`resolve`): over a base a passed check read — the layers the run froze after its last
+   verified anchor — it goes on as the run that froze them would have, unverified as they
+   were, their manifests trusted (published whole, `snap-publish`), the top's recorded root
+   compared with block RN's header (a layer of a branch a reorg abandoned is deleted and the
+   next point taken), its root check queued in the background like an anchor's. Over a base
+   no check read (a copied snapshot) it is root-checked now, synchronously, and recorded
+   before anything runs on it. Returns the first block."
   (let ((comps (find-if #'composition-sealed-p (anchor-compositions rn)))
         (verify (let ((v (sb-ext:posix-getenv "EITA_RESUME_VERIFY"))) (and v (plusp (length v)) (string/= v "0")))))
     (if comps
@@ -307,13 +311,37 @@
           (declare (ignore dumps))
           (let ((chain (if (eita.state.snapshot:snap-sealed-p (eita.state.snapshot:snap-path (snapshot-dir) rn))
                            (list (list :base rn))
-                           (eita.state.recovery:resolve anchors files rn))))
+                           (eita.state.recovery:resolve anchors files rn)))
+                (root (blk-state-root (fetch-block rn))))
             (unless (and chain (composition-sealed-p chain))
               (error "resume: no sealed snapshot or layer chain at block ~D" rn))
-            (format t "~&resume: block ~D is not anchored: checking the root of ~S now~%" rn chain)
-            (force-output)
-            (resume-stack! world (mapcar (lambda (c) (append c (list nil))) chain))
-            (root-check! rn (blk-state-root (fetch-block rn)) (stack-composition rn)))))
+            (flet ((other-branch-p (path)   ; the layer's root (its header's when frozen) is not RN's
+                     (string-not-equal (root-strip-0x root)
+                                       (root-strip-0x (getf (eita.state.snapshot:read-manifest path) :state-root))))
+                   (with-hashes (cs) (mapcar (lambda (c) (append c (list nil))) cs)))
+              (cond
+                ((not (eita.state.recovery:checked-base-p (first chain) anchors))
+                 (format t "~&resume: block ~D is not anchored and no root check read its base: checking the root of ~S now~%" rn chain)
+                 (force-output)
+                 (resume-stack! world (with-hashes chain))
+                 (root-check! rn root (stack-composition rn)))
+                ((other-branch-p (eita.state.snapshot:component-path (snapshot-dir) (car (last chain))))
+                 ;; frozen on a branch a reorg abandoned before the run could roll it back
+                 (dolist (c files)
+                   (let ((path (eita.state.snapshot:component-path (snapshot-dir) (car c))))
+                     (when (and (eq (first (car c)) :layer) (eql (third (car c)) rn) (eq (cdr c) :sealed)
+                                (other-branch-p path))
+                       (format t "~&resume: ~A holds block ~D of another branch (header root ~A): deleted~%" path rn root)
+                       (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring path))) :search t))))
+                 (let ((next (eita.state.recovery:run-resume (snapshot-dir))))
+                   (unless (integerp next) (error "resume: no point left below the abandoned branch at ~D (~A)" rn next))
+                   (return-from resume-from-anchor! (resume-from-anchor! world next))))
+                (t
+                 (let ((t0 (get-internal-real-time)))
+                   (resume-stack! world (with-hashes chain) :trust t)
+                   (queue-root-check! rn root)
+                   (format t "~&resume: block ~D, frozen after the last verified anchor: ~D layers over a root-checked base, its root the header's; its root check is queued (background); resume took ~,1F s~%"
+                           rn (1- (length chain)) (/ (- (get-internal-real-time) t0) internal-time-units-per-second)))))))))
     (force-output)
     (1+ rn)))
 

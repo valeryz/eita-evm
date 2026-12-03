@@ -2,7 +2,8 @@
 
 The replay's persisted state is a **base** snapshot under an ordered stack of immutable
 **delta layers**. Freezing the replay's in-memory changes into a layer is O(1); a background
-thread writes it; compaction folds layers; recovery resumes from the newest verified stack.
+thread writes it; compaction folds layers; recovery resumes from the newest layer above the
+newest verified stack.
 
 Lean: `lean/Evm/Persist/Layered.lean`. Code: `src/state/snapshot.lisp` (format, reader,
 composers), `src/state/snapshot-world.lisp` (the replay's stack, writer, compactor, rollback),
@@ -69,8 +70,12 @@ stack over a version 2 base").
   that follows the chain head chooses the fork point). Reorg depth is
   a chain-spec field: 64 by default (two Ethereum epochs), 0 on Arc (BFT finality: a
   discontinuity is a fault).
-- **Recovery.** The resume point is the newest verified block whose recorded composition is
-  sealed; GC deletes what no kept point is made of. The replay runs that rule
+- **Recovery.** The verified floor is the newest verified block whose recorded composition is
+  sealed; a restart resumes from the newest sealed layer above it (`restart-point`: layers come
+  at least every five minutes, every block at the tip) unless a root check above the floor
+  failed. Such a layer is resumed as the run left it: its base root-checked, its root the
+  header's (another branch's layer is deleted), its own root check queued in the background.
+  GC deletes what no kept point is made of (the restart point is always kept). The replay runs that rule
   (`prune-dumps!` → `recovery.lisp`'s `run-gc`) at startup, after every root check and after
   every minor compaction.
 
