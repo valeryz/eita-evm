@@ -21,7 +21,8 @@ term, which returns the gas used, the flag and the return data:
 * the plan (`callPlan`: the access, CALL_VALUE, the new-account charge — before EIP-161 a
   CALL to an absent account, from it a CALL moving value to a dead one —, the delegate's
   access, EIP-150's 63/64), out of gas when the charge and the forward do not fit;
-* the save point; (Arc's frame-init veto of a value-bearing CALL; outside the theorem);
+* (Arc's frame-init veto of a value-bearing CALL, outside the theorem; in the caller's
+  scope, so the warmth of its reads survives the child); the save point;
 * the fail-fast — balance below the value (CALL, CALLCODE), depth limit — charging the
   charge net of the stipend;
 * the child's world: before EIP-161 the current target comes into existence, a CALL moves
@@ -92,12 +93,16 @@ def proceed : Stmt :=
   .seq (.ite (.forkGe 4) .skip (.markPresent ct)) <|
   .seq transfer (.callRow self to value fwdAll charge stip dispatch)
 
-/-- After the plan: out of gas, the save point, (Arc's veto), the fail-fast, the child. -/
+/-- After the plan: out of gas, (Arc's veto), the save point, the fail-fast, the child.
+    The veto runs in the caller's scope, BEFORE the save point: its unmetered reads (Arc's
+    blocklist slots) warm the caller's access set, so a child that later reverts or halts
+    does not take that warmth with it (arc-node `before_frame_init` runs ahead of revm's
+    frame checkpoint). -/
 def afterPlan : Stmt :=
   .iteG (.var "avail") (.add charge fwd) (.charge (.add charge fwd)) <|
-  .save "snap" <|
   .chainCallVeto (.and (.kindEq 0) (.pos value)) self to value "v"
     (.seq (.charge (.sub charge stip)) <| .seq (.retData "v") (.ret .zero)) <|
+  .save "snap" <|
   .ite (.or (.and (.var "vf") (.wlt (.balance self) value)) (.var "deep"))
     (.seq (.charge (.sub charge stip)) (.ret .zero))
     proceed

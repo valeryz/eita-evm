@@ -9,7 +9,7 @@ Statement lines are what a reader has to trust: the theorem statements and the d
 |---|---:|---:|---:|---:|---:|---|
 | [EVM spec, Frontier to Osaka (Amsterdam staged)](https://github.com/valeryz/eita-evm/tree/main/lean/Evm)<br>`lean/Evm/<Fork>/*`, `lean/Evm/BaseTypes.lean`, `lean/Evm/Forks.lean`, `lean/Evm/Testnets.lean` | 8,842 (8,749 + 93) | 259 | 36 | 0 | 0 | 2: 2 standard |
 | [Opcode refinement relations](https://github.com/valeryz/eita-evm/tree/main/lean/Evm/Frontier/Spec)<br>`lean/Evm/<Fork>/Spec/*` | 3,137 (2,191 + 946) | 1,849 | 245 | 1 | 15 | 12: 12 standard |
-| [Effect layer (callbacks, apply-tx, settlement, journal)](https://github.com/valeryz/eita-evm/tree/main/lean/Evm/CL)<br>`CL/Effect*`, `CL/Journal*`, `CL/StorageCache.lean`, `CL/WordOps.lean`, `CL/LimbC.lean` | 2,754 (1,816 + 938) | 2,425 | 314 | 1 | 0 | 18: 18 standard |
+| [Effect layer (callbacks, apply-tx, settlement, journal)](https://github.com/valeryz/eita-evm/tree/main/lean/Evm/CL)<br>`CL/Effect*`, `CL/Journal*`, `CL/StorageCache.lean`, `CL/WordOps.lean`, `CL/LimbC.lean` | 2,752 (1,814 + 938) | 2,425 | 314 | 1 | 0 | 18: 18 standard |
 | [IR compiler (chunks, symbolic execution)](https://github.com/valeryz/eita-evm/tree/main/lean/Evm/IR)<br>`lean/Evm/IR/*` | 4,152 (1,865 + 2,287) | 6,243 | 458 | 0 | 0 | 4: 4 standard |
 | [ARM64 backend and shared lowering](https://github.com/valeryz/eita-evm/tree/main/lean/Evm/CL/ARM64)<br>`CL/ARM64.lean`, `CL/ARM64/*`, `CL/Asm*`, `CL/OpSem.lean`, `CL/CacheSound.lean`, `CL/Arena.lean`, `CL/CodeArena.lean`, `CL/Boundary.lean`, `CL/DispatchTable.lean`, `CL/Fetch.lean`, `CL/Flags.lean`, `CL/Frame.lean`, `CL/JumpDest.lean`, `CL/Lowering.lean`, `CL/MemExpandSpec.lean`, `CL/ChunkMemExpand.lean`, `CL/Pressure.lean`, `CL/PushWide.lean`, `CL/Relax.lean`, `CL/StackOps.lean`, `CL/StaticGuard.lean`, `CL/Target.lean`, `CL/BlobEnv.lean` | 7,307 (4,815 + 2,492) | 4,670 | 923 | 1 | 169 | 19: 11 standard, 8 with `native_decide` |
 | [x86-64 backend](https://github.com/valeryz/eita-evm/tree/main/lean/Evm/CL/X86)<br>`CL/X86*`, `CL/X86/*`, `CL/OpInstrs.lean` | 4,510 (2,902 + 1,608) | 3,976 | 555 | 0 | 65 | 3: 2 standard, 1 with `native_decide` |
@@ -22,7 +22,7 @@ Statement lines are what a reader has to trust: the theorem statements and the d
 | [Trie and RLP](https://github.com/valeryz/eita-evm/tree/main/lean/Evm/Trie)<br>`lean/Evm/Trie/*`, `lean/Evm/Trie.lean`, `lean/Evm/Rlp.lean` | 413 (318 + 95) | 134 | 23 | 7 | 0 | — |
 | [Native slot table (Velvet)](https://github.com/valeryz/eita-evm/tree/main/verify/velvet-slots)<br>`verify/velvet-slots/*`, `CL/WorldSlotsModel.lean` | 1,253 (1,019 + 234) | 905 | 143 | 0 | 0 | 26: 26 standard |
 | [State-layer protocols (Veil)](https://github.com/valeryz/eita-evm/tree/main/verify/protocols)<br>`verify/protocols/*` | 1,599 (1,599 + 0) | 0 | — (8 models) | 0 | 0 | 6: 6 standard |
-| **Total** | 40,275 (30,307 + 9,968) | 22,725 | 3,076 | 11 | 365 | 118: 109 standard, 9 with `native_decide` |
+| **Total** | 40,273 (30,305 + 9,968) | 22,725 | 3,076 | 11 | 365 | 118: 109 standard, 9 with `native_decide` |
 
 Tools, not part of the claim and not in the totals:
 
