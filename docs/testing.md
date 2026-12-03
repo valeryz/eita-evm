@@ -16,7 +16,8 @@ with the engine loaded: the native-handler checks (CALL family, STATICCALL, `eit
 u256-width regressions of JUMP, RETURN and CALL memory expansion), the modexp gas vectors, the
 MPT oracles (mainnet genesis root, incremental trie = rebuild), the streaming state root
 against the trie, layered snapshots against the Lean model, the Arc PQ precompile on its real
-call, the recovery decisions and the call-gas and SSTORE-gas natives against the Lean vector
+call, Arc transactions against arc-node's own results (`arc-difftest`: status, gas, logs and
+post-state recorded from arc-node's EVM on the same pre-state), the recovery decisions and the call-gas and SSTORE-gas natives against the Lean vector
 generators (`lake build recoveryVectors callGasVectors sstoreGasVectors`), the Engine API's
 genesis blocks and fork windows (`engine`), and a BlockchainTests sample (`EITA_TEST_FIXTURES`, a `ValidBlocks` directory, else
 `lean/external/ethereum-tests`). A suite whose prerequisite is missing is reported SKIP with

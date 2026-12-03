@@ -14,10 +14,11 @@
 ;;;; total formula — a live consistency check between the two derived forms.
 ;;;;
 ;;;; Why this exists: genesis gives every 0x1800…00xx a one-byte placeholder
-;;;; code 0x01; a stock EVM executing it (ADD, empty stack) burns all forwarded
-;;;; gas and reverts. Arc's client intercepts these addresses as precompiles.
-;;;; Not ported yet (loud, not silent): SystemAccounting 0x1800…0002 — an `error`
-;;;; names the address. PQ 0x1800…0004 IS ported: see arc-pq-verify.
+;;;; code (0x01 on testnet, 0xEF on mainnet); a stock EVM executing it halts and
+;;;; burns all forwarded gas. Arc's client intercepts these addresses (CallFrom
+;;;; only as the target of a CALL or STATICCALL: arc-call-from-intercepts-p).
+;;;; SystemAccounting 0x1800…0002's user calls: arc-get-gas-values / arc-store-gas-values-call.
+;;;; PQ 0x1800…0004: see arc-pq-verify.
 ;;;; 0x1800…0003 CallFrom (subcall precompile) IS ported: see arc-call-from.
 
 (in-package #:eita.chain.arc)
@@ -361,6 +362,10 @@
 (defconstant +arc-pq+              #x1800000000000000000000000000000000000004) ; PQSignatureVerify (SLH-DSA)
 (defconstant +arc-memo+            #x5294E9927c3306DcBaDb03fe70b92e01cCede505) ; execution-config call_from.rs:24
 (defconstant +arc-multicall3-from+ #x522fAf9A91c41c443c66765030741e4AaCe147D0) ; execution-config call_from.rs:27
+(defun arc-call-from-allowed-p (caller)
+  "CallFrom\'s allowed callers, Memo and Multicall3From (Evm.Arc.Spec.NativeCoin.runCallFrom\'s
+   `callerAllowed`)."
+  (or (= caller +arc-memo+) (= caller +arc-multicall3-from+)))
 
 (defun arc-abi-bool-bytes (ok data)
   "abi(bool success, bytes returnData): bool word, offset 64, length, padded data."
@@ -372,18 +377,46 @@
     (loop for i below n do (setf (aref o (+ 96 i)) (aref data i)))
     o))
 
+(defvar *arc-callfrom-child-depth* nil
+  "While arc-call-from dispatches its child: the *call-depth* it does so at. That child is
+   never itself a CallFrom (Evm.Arc.Spec.NativeCoin.callFromIntercepts, `isCallFromChild`): a
+   child aimed at 0x1800…0003 runs the code.")
+
+(defun arc-call-from-intercepts-p (kind)
+  "Is this frame at 0x1800…0003 a CallFrom? Evm.Arc.Spec.NativeCoin.callFromIntercepts: a
+   CALL or STATICCALL is (the frame's target is 0x1800…0003); a DELEGATECALL or CALLCODE
+   (target = the caller itself) is not, and neither is CallFrom's own child — both run the
+   account's code (arc-placeholder-run)."
+  (and (or (= kind 0) (= kind 3))
+       (not (eql *call-depth* *arc-callfrom-child-depth*))))
+
+(defun arc-placeholder-run (addr gas)
+  "ADDR run as code: its genesis placeholder, one byte that halts at once (0xEF on mainnet,
+   0x01 on testnet: ADD on an empty stack) — an exceptional halt, all GAS consumed, no
+   output. Anything else there is not modelled: stop loudly."
+  (fault-account! addr)
+  (let ((code (code-of *current-world* addr)))
+    (unless (and (= (length code) 1) (member (aref code 0) '(#x01 #xef #xfe)))
+      (error "arc: ~40,'0x runs as code here, but its code is not the 1-byte genesis placeholder (~D bytes)"
+             addr (length code))))
+  (values gas #() nil))
+
 (defun arc-call-from (caller kind input-ptr input-len gas is-static value)
   "CallFrom — evm.rs frame_init/init_subcall/complete_subcall + call_from.rs, in
    `runCallFrom` order. The child is a real CALL frame: cb-call re-entered with
    *current-address* bound to the spoofed SENDER (cb-call seeds the child\'s
    caller from it), value 0, limit rem − rem/64. cb-call charges the target
    access itself (it is warm by then: 100, plus any EIP-7702 delegate load), so
-   the 100 is netted out against the access we metered up front."
+   the 100 is netted out against the access we metered up front. A value-bearing
+   CALL never gets here: the frame-init hook (`arc-value-transfer-prewarm!`) refuses it
+   first (Evm.CL.FrameHook.arcFrameInit: the caller gate, then the blocklist reads)."
+  (unless (arc-call-from-intercepts-p kind)
+    (return-from arc-call-from (arc-placeholder-run +arc-call-from+ gas)))
   (flet ((dispatch (msg)
            (let ((c (spec-arc-subcall-dispatch-cost)))
              (return-from arc-call-from (values (if (<= c gas) c gas) (arc-revert-bytes msg) nil))))
          (oog () (return-from arc-call-from (values gas #() nil))))
-    (unless (or (= caller +arc-memo+) (= caller +arc-multicall3-from+))
+    (unless (arc-call-from-allowed-p caller)
       (dispatch "unauthorized caller"))
     (unless (= kind 0) (dispatch "subcall precompiles only support CALL scheme"))
     (when is-static
@@ -419,7 +452,8 @@
                    (setf (mem-ref params :pointer 72) (inc-pointer input-ptr 132)
                          (mem-ref params :uint64 80) len
                          (mem-ref params :uint64 88) child-gas)
-                   (let ((*current-address* sender))                    ; the spoof
+                   (let ((*current-address* sender)                     ; the spoof
+                         (*arc-callfrom-child-depth* *call-depth*))
                      (foreign-funcall-pointer (callback cb-call) ()
                                               :pointer (null-pointer) :pointer params
                                               :pointer result :int))
@@ -516,6 +550,39 @@
     ;; account trie never hears about it.
     (when *mpt-tracking* (mpt-touch! +arc-system-accounting+ slot))
     (setf (storage-of world +arc-system-accounting+ slot) word)))
+
+(defun arc-u64-arg (input-ptr input-len i)
+  "Argument word I as a validated uint64 (abi_decode_raw_validated rejects a non-canonical
+   pad), NIL if short or wider."
+  (let ((w (arc-abi-word input-ptr input-len i))) (and w (< w (ash 1 64)) w)))
+
+(defun arc-get-gas-values (input-ptr input-len gas)
+  "SystemAccounting.getGasValues(n), in Evm.Arc.Spec.BlockSystem.runGetGasValues order: the
+   decode (+200), a metered read of the ring slot, abi(GasValues) = gasUsed, gasUsedSmoothed,
+   nextBaseFee."
+  (arc-with-meter (used remaining gas)
+    (let ((n (arc-u64-arg input-ptr input-len 0)))
+      (unless n (early "Execution reverted"))
+      (multiple-value-bind (cold word) (arc-slot-read! +arc-system-accounting+ (arc-gas-values-slot n))
+        (charge (spec-arc-slot-read-gas (if cold 1 0)))
+        (multiple-value-bind (g sm nb) (arc-unpack-gas-values word)
+          (let ((o (make-array 96 :element-type '(unsigned-byte 8) :initial-element 0)))
+            (replace o (arc-abi-u256 g)) (replace o (arc-abi-u256 sm) :start1 32) (replace o (arc-abi-u256 nb) :start1 64)
+            (values used o t)))))))
+
+(defun arc-store-gas-values-call (caller input-ptr input-len gas is-static)
+  "SystemAccounting.storeGasValues called as a precompile, in
+   Evm.Arc.Spec.BlockSystem.runStoreGasValues order: static (spend all), the decode (+200), the
+   caller gate (+200).
+   Only SYSTEM_ADDRESS passes the gate and no transaction calls from it (the block's own
+   write is arc-store-gas-values!, not this dispatch): past the gate, stop loudly."
+  (arc-with-meter (used remaining gas)
+    (when is-static
+      (return-from arc-meter (values gas (arc-revert-bytes "State change during static call") nil)))
+    (unless (every (lambda (i) (arc-u64-arg input-ptr input-len i)) '(0 1 2 3))
+      (early "Execution reverted"))
+    (unless (= caller +arc-system-address+) (early "Invalid caller"))
+    (error "arc SystemAccounting.storeGasValues from SYSTEM_ADDRESS inside a transaction: not modelled")))
 
 (defun arc-decode-fee-params (out)
   "feeParams() returns the static 6-word struct (alpha, kRate, inverseElasticity,
@@ -644,6 +711,10 @@
              (let ((pen (spec-arc-early-revert-penalty)))
                (if (<= pen gas) (values pen (arc-revert-bytes msg) nil) (values gas #() nil)))))
       (cond
+        ;; CallFrom has no selector dispatch: its input is decoded whole, after the caller
+        ;; gate (Evm.Arc.Spec.NativeCoin.runCallFrom), so a short input is no "Input too short".
+        ((= addr +arc-call-from+)
+         (arc-call-from caller kind input-ptr input-len gas is-static value))
         ((null sel) (early "Input too short"))
         ((= addr +arc-native-coin-authority+)
          (case sel
@@ -658,13 +729,16 @@
            (#xe5c7160b (arc-native-blocklist nil caller kind input-ptr input-len gas is-static))
            (#x31b23020 (arc-native-blocklist t   caller kind input-ptr input-len gas is-static))
            (t (early "Invalid selector"))))
-        ((= addr +arc-call-from+)
-         (arc-call-from caller kind input-ptr input-len gas is-static value))
+        ((= addr +arc-system-accounting+)
+         (case sel
+           (#x80510815 (arc-get-gas-values input-ptr input-len gas))
+           (#x9350ff5c (arc-store-gas-values-call caller input-ptr input-len gas is-static))
+           (t (early "Invalid selector"))))
         ((= addr +arc-pq+)
          (if (= sel +arc-pq-selector+)
              (arc-pq-verify input-ptr input-len gas)
              (early "Invalid selector")))
-        (t (error "arc precompile ~40,'0x not ported yet (SystemAccounting)" addr))))))
+        (t (error "arc precompile ~40,'0x is not one of Arc's" addr))))))
 
 (defun arc-precompile-p (addr)
   "Addresses the Arc client intercepts. NativeCoinAuthority/Control, SystemAccounting and
@@ -718,24 +792,47 @@
     (not (zerop (storage-of *current-world* +arc-native-coin-control+ slot)))))
 
 (defun arc-value-transfer-prewarm! (from to value &optional (emit-log t))
-  "evm.rs check_blocklist_and_create_log (L497-590) for a value-bearing CALL/CREATE
-   frame init, mirrored by Evm.Arc.Spec.NativeCoin.runFrameInitCheck: zero address
-   on either side → revert before any read; both parties' blocklist slots read
-   UNMETERED (warming them) → \"Blocked address\"; a destructed target → \"Cannot
-   increase…\" (Zero7+ probes inside a checkpoint, so no warming); self-transfer →
-   no log; else the EIP-7708 log. Returns NIL (proceed) or (values :revert bytes)."
-  (cond ((or (zerop from) (zerop to)) (values :revert (arc-revert-bytes "Zero address not allowed")))
-        ((arc-blocklisted-unmetered-p from) (values :revert (arc-revert-bytes "Blocked address")))
-        ((arc-blocklisted-unmetered-p to) (values :revert (arc-revert-bytes "Blocked address")))
-        ((destroyed-p to)
-         (values :revert (arc-revert-bytes "Cannot increase the balance of selfdestructed account")))
-        ;; The Transfer log is NOT part of the early check. arc-node returns it from
-        ;; `before_frame_init` but pushes it only once the frame init SUCCEEDS ("Execute
-        ;; first, then push the log only if the result indicates success", evm.rs
-        ;; checked_frame_init) — so a CALL that then fails on insufficient balance emits
-        ;; nothing. cb-call therefore probes early with EMIT-LOG nil and logs at the
-        ;; transfer point; cb-create and apply-tx still do both in one call.
-        (t (when (and emit-log (/= from to)) (arc-7708-log! from to value)) nil)))
+  "Arc's frame-init hook for a value-bearing CALL/CREATE, Evm.CL.FrameHook.arcFrameInit. A CALL
+   to CallFrom (Zero7+) meets its caller gate first: a caller outside it is refused, for 100,
+   with no read (Evm.Arc.Spec.NativeCoin.runCallFrom). Then Evm.Arc.Spec.NativeCoin.runFrameInitCheck:
+   zero address on either side → revert before any read; both parties' blocklist slots read
+   UNMETERED (warming them, in the caller's scope) → \"Blocked address\"; a destructed target
+   → \"Cannot increase…\" (before Zero7 the probe warms the target in the caller's scope:
+   frameInitWarmsTarget); self-transfer → no log; else the EIP-7708 log. An allowed CallFrom
+   that passes is then refused for its value, for 100. Neither CallFrom refusal reaches the
+   balance or depth check (`chainCallVeto` comes before them).
+   Returns NIL (proceed) or (values :revert bytes gas-spent).
+   At the top frame a CallFrom refusal is left to the tx path (chain-tx-precompile!, which
+   charges it); a creating tx refused here keeps its sender's nonce
+   (Evm.Arc.Spec.NativeCoin.topCreateVetoKeepsNonce)."
+  (let* ((top (null-pointer-p eita.evm::*current-state*))
+         (callfrom (and *arc-zero7* (= to +arc-call-from+) (arc-call-from-intercepts-p 0))))
+    (when (and callfrom (not (arc-call-from-allowed-p from)))
+      (return-from arc-value-transfer-prewarm!
+        (if top nil (values :revert (arc-revert-bytes "unauthorized caller") (spec-arc-subcall-dispatch-cost)))))
+    (multiple-value-bind (verdict out blocked)
+        (cond ((or (zerop from) (zerop to)) (values :revert (arc-revert-bytes "Zero address not allowed")))
+              ((or (arc-blocklisted-unmetered-p from) (arc-blocklisted-unmetered-p to))
+               (values :revert (arc-revert-bytes "Blocked address") t))
+              ((progn (unless *arc-zero7* (fault-account! to) (access-addr! to))   ; the pre-Zero7 probe
+                      (destroyed-p to))
+               (values :revert (arc-revert-bytes "Cannot increase the balance of selfdestructed account")))
+              ((and callfrom (not top))
+               (return-from arc-value-transfer-prewarm!
+                 (values :revert (arc-revert-bytes "subcall precompiles do not support value transfers")
+                         (spec-arc-subcall-dispatch-cost))))
+              ;; The Transfer log is NOT part of the early check: it belongs to the transfer
+              ;; (`Stmt.chainLog`), so a CALL that then fails on insufficient balance emits
+              ;; nothing. cb-call therefore probes early with EMIT-LOG nil and logs at the
+              ;; transfer point; cb-create and apply-tx still do both in one call.
+              (t (when (and emit-log (/= from to)) (arc-7708-log! from to value)) nil))
+      ;; A blocklist refusal of the top frame in a canonical block is a creating tx's (a
+      ;; value-bearing call tx with a blocklisted party is invalid): its nonce stays
+      ;; (topCreateVetoKeepsNonce).
+      (when (and blocked top)
+        (eita.evm::journal-nonce! (current-arena) from)
+        (decf (nonce-of *current-world* from)))
+      (values verdict out 0))))
 
 (defun arc-value-transfer-log! (from to value)
   "The EIP-7708 Transfer log for a frame-init value move, once it is going to happen."
