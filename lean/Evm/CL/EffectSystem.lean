@@ -12,7 +12,7 @@ authorizations:
 * the target loaded; a checked call (`checked`: EIP-7002, EIP-7251) to a target without
   code is rejected (`reject 1`: the block is invalid);
 * the chain rule's warm-up (`warmSys`; EELS: nothing — not the caller, the target or the
-  precompiles; Arc: arc-node's, `Evm.Arc.Spec.BlockSystem.systemRule`);
+  precompiles; Arc: `Evm.Arc.Spec.BlockSystem.systemRule`);
 * from Prague the target's delegation (`delegS`), then the message (the tx term's for a
   call: the snapshot, the observed top frame, `callPath` — the fork's precompile at the target
   or the frame —, its end), with `SYSTEM_ADDRESS` as the sender, no value, the whole

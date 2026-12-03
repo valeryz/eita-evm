@@ -4,8 +4,8 @@ import Evm.Arc.Spec.NativeCoin
 
 /-! # CL/FrameHookProof — a chain's frame-init hook runs in the caller's scope
 
-A chain may hook the start of a value-bearing frame (`Ctx.frameInit`, Arc: arc-node
-`before_frame_init`, whose unmetered blocklist reads warm two storage slots). The hook runs
+A chain may hook the start of a value-bearing frame (`Ctx.frameInit`, Arc: `arcFrameInit`,
+whose unmetered blocklist reads warm two storage slots). The hook runs
 before the child's save point, so what it does belongs to the CALLER: the child's rollback
 cannot undo it. Placing it after the save point was the Arc bug at block 34,446,946: a
 reverted child un-warmed the slots and a later read paid 2,100 instead of 100.
@@ -17,7 +17,7 @@ reverted child un-warmed the slots and a later read paid 2,100 instead of 100.
   (`call_failure_keeps_hook`, `create_failure_keeps_hook`): when the child fails, the
   caller's world is exactly the post-hook world (CREATE: with its own warm-up of the new
   address and the creator's nonce bump), so the hook's effects stay and the child's go.
-* Arc's hook (`arcFrameInit`, the reads of `check_blocklist_and_create_log` with
+* Arc's hook (`arcFrameInit`, CallFrom's caller gate, the blocklist reads and
   `runFrameInitCheck`'s verdict): after a value-bearing CALL whose child fails, both
   parties' blocklist slots are warm, and a later read of the sender's is charged the warm
   price (`arc_call_failure_keeps_blocklist_warm`). -/
@@ -166,7 +166,7 @@ end create
 section arc
 open Evm.Arc.Spec.NativeCoin
 
-/-- One unmetered blocklist read (arc-node `is_address_blocklisted`, a `journal.sload`): the
+/-- One unmetered blocklist read (`NativeCoin.blocklistMappingSlot`'s slot, as an SLOAD warms it): the
     control contract and the slot of `a` (`slot`: the `isBlocklisted` mapping's,
     keccak(pad(a) ‖ pad(2)) — the seam's `arc-blocklist-slot`) warm; is it set? -/
 def arcRead (slot : Evm.Address → Evm.U256) (h : HState) (a : Evm.Address) : HState × Bool :=

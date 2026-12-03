@@ -24,7 +24,7 @@
 
 ;;; --- Full-state mode + integrity checkpoints --------------------------------
 ;;; EITA_FROM_GENESIS=1 replays with the FULL state: the world is populated from
-;;; the chain's genesis alloc (arc-node assets/<net>/genesis.json, vendored in
+;;; the chain's genesis alloc (its genesis.json, vendored in
 ;;; the cache dir), the lazy RPC hooks stay nil, and on the checkpoint schedule
 ;;; the state root of the checkpoint's snapshot is compared with the header
 ;;; stateRoot. Each result is appended to <state-dir>/anchors.sexp as

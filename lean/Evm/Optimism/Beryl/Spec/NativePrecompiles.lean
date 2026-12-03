@@ -27,14 +27,16 @@
   docs/trusted-surface.md. Every number it charges for touching the world is the engine's,
   from the functions below, each proved equal to the EVM opcode's own spec term.
 
-  Warmth (alloy-evm 0.38 precompiles.rs:597-602, `warm_addresses`): the addresses installed
-  into the precompile map (factory, registries; from Cobalt the two Cobalt precompiles) are in
-  the tx's warm set from its start, like Ethereum's precompiles; the token addresses resolved
-  by the lookup are not (a first call to one pays the cold account access).
+  Warmth: the addresses installed into the precompile map (factory, registries; from Cobalt
+  the two Cobalt precompiles) are in the tx's warm set from its start, like Ethereum's
+  precompiles; the token addresses resolved by the lookup are not (a first call to one pays
+  the cold account access).
+  Source: alloy-evm 0.38 precompiles.rs:597-602 (`warm_addresses`).
 
-  Result (revm-handler 42.0.1 precompile_provider.rs:86-116): a success keeps its unspent gas
-  and its refund; a revert keeps its unspent gas, drops its refund and its state changes; a
-  halt (out of gas, or a claim above the limit) spends the whole limit and returns nothing.
+  Result: a success keeps its unspent gas and its refund; a revert keeps its unspent gas,
+  drops its refund and its state changes; a halt (out of gas, or a claim above the limit)
+  spends the whole limit and returns nothing.
+  Source: revm-handler 42.0.1 precompile_provider.rs:86-116.
 -/
 
 import Evm.CL.GasEmit
@@ -92,22 +94,24 @@ example : nativeKind .cobalt nonceAddr = 7 := by decide
 example : warmAtTxStart .denim policyAddr = true := by decide
 example : warmAtTxStart .denim 0xb200000000000000000000ce42a5c4d1e3d1883d = false := by decide
 
-/-! ## The price of each host operation (precompile-storage/src/evm.rs, Osaka GasParams)
+/-! ## The price of each host operation (Osaka gas parameters)
 
   Each is the EVM opcode's own spec term: the provider meters an operation exactly as the
   opcode it stands for. -/
 
-/-- `sload` (evm.rs:214-238): warm read + the cold surcharge = Berlin's SLOAD. Like
-    `sstore`, it loads the slot's account first, which puts the account in the tx's warm set
-    at no charge of its own (alloy-evm traits.rs:317-326, `load_account_mut`). -/
+/-- `sload`: warm read + the cold surcharge = Berlin's SLOAD. Like `sstore`, it loads the
+    slot's account first, which puts the account in the tx's warm set at no charge of its own.
+    Source: base/base v1.5.6 crates/common/precompiles/precompile-storage/src/evm.rs:214-238; alloy-evm traits.rs:317-326. -/
 def sloadGas (cold : Bool) : Nat :=
   Evm.Berlin.Vm.Gas.warmAccess + if cold then Evm.Berlin.Vm.Gas.coldSload - Evm.Berlin.Vm.Gas.warmAccess else 0
 
-/-- `with_account_info` / `with_account_code` (evm.rs:144-191): Berlin's account access. -/
+/-- `with_account_info` / `with_account_code`: Berlin's account access.
+    Source: base/base v1.5.6 crates/common/precompiles/precompile-storage/src/evm.rs:144-191. -/
 def accountGas (cold : Bool) : Nat :=
   Evm.Berlin.Vm.Gas.warmAccess + if cold then Evm.Berlin.Vm.Gas.coldAccountAccess - Evm.Berlin.Vm.Gas.warmAccess else 0
 
-/-- `sstore` (evm.rs:249-282): static + dynamic = London's SSTORE cost. -/
+/-- `sstore`: static + dynamic = London's SSTORE cost.
+    Source: base/base v1.5.6 crates/common/precompiles/precompile-storage/src/evm.rs:249-282. -/
 def sstoreGas (cold : Bool) (original current new_ : Evm.U256) : Nat :=
   (Evm.London.Vm.Effect.sstoreGas 0 cold original current new_).1
 
@@ -118,22 +122,26 @@ def sstoreRefundAdd (original current new_ : Evm.U256) : Nat :=
 def sstoreRefundSub (original current new_ : Evm.U256) : Nat :=
   (Evm.London.Vm.Effect.eip2200London original current new_).2.2
 
-/-- `sstore` refuses (out of gas) with no more than the stipend left (evm.rs:254-256). -/
+/-- `sstore` refuses (out of gas) with no more than the stipend left.
+    Source: base/base v1.5.6 crates/common/precompiles/precompile-storage/src/evm.rs:254-256. -/
 def sstoreSentry : Nat := Evm.Istanbul.Vm.Gas.sstoreSentryGas
 
-/-- `tload` / `tstore` (evm.rs:240-247, 284-291): the warm read cost (the TLOAD/TSTORE
-    opcode price). -/
+/-- `tload` / `tstore`: the warm read cost (the TLOAD/TSTORE opcode price).
+    Source: base/base v1.5.6 crates/common/precompiles/precompile-storage/src/evm.rs:240-247, :284-291. -/
 def transientGas : Nat := Evm.Berlin.Vm.Gas.warmAccess
 
-/-- `emit_event` (evm.rs:293-302): LOG's base, per topic, per data byte. -/
+/-- `emit_event`: LOG's base, per topic, per data byte.
+    Source: base/base v1.5.6 crates/common/precompiles/precompile-storage/src/evm.rs:293-302. -/
 def logGas (topics len : Nat) : Nat :=
   Evm.Frontier.Vm.Gas.log + Evm.Frontier.Vm.Gas.logTopic * topics + Evm.Frontier.Vm.Gas.logData * len
 
-/-- `metered_keccak256` (evm.rs:368-377): KECCAK256's base and per-word price. -/
+/-- `metered_keccak256`: KECCAK256's base and per-word price.
+    Source: base/base v1.5.6 crates/common/precompiles/precompile-storage/src/evm.rs:368-377. -/
 def keccakGas (len : Nat) : Nat := 30 + 6 * ((len + 31) / 32)
 
-/-- `set_code` (evm.rs:108-137): the code deposit always; then, for an account without code,
-    CREATE's base cost and the keccak of the code hash. -/
+/-- `set_code`: the code deposit always; then, for an account without code, CREATE's base
+    cost and the keccak of the code hash.
+    Source: base/base v1.5.6 crates/common/precompiles/precompile-storage/src/evm.rs:108-137. -/
 def codeDepositGas (len : Nat) : Nat := 200 * len
 def newCodeGas (len : Nat) : Nat := 32000 + keccakGas len
 

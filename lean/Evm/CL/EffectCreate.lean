@@ -20,7 +20,7 @@ the pushed word and the return data:
 * the charge (`gas < base`: out of gas) and EIP-3860's cap (out of gas: one more gas than
   the frame holds);
 * (Arc's frame-init veto of a value-bearing CREATE, outside the theorem: before the frame
-  exists, as arc-node's `before_frame_init` runs ahead of revm's create frame — no nonce
+  exists (`Ctx.frameInit`, `FrameHookProof.create_failure_keeps_hook`) — no nonce
   bump, the base charged, the reason as return data; the warmth of its reads survives the
   child;)
 * the fail-fast — depth limit, balance below the value, nonce 2^64 − 1 — charging only the

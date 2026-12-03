@@ -63,11 +63,11 @@ def l1FeeWei (fastlzSize l1BaseFee l1BlobBaseFee baseFeeScalar blobBaseFeeScalar
     * Evm.Optimism.Ecotone.Spec.l1FeeScaled l1BaseFee l1BlobBaseFee baseFeeScalar blobBaseFeeScalar
     / fjordDivisor
 
-/-- The op-revm vector: OP Mainnet Fjord block 124665056, tx
-    `0x1059e800…87c4a4a` (op-revm `l1block.rs` `calculate_tx_l1_cost_fjord`):
+/-- A reference vector: OP Mainnet Fjord block 124665056, tx `0x1059e800…87c4a4a`:
     data gas 4471, fee `0x5bf1ab43d`. Its FastLZ length is 385 — the only
     length whose estimate gives that data gas (384 → 4458, 386 → 4484); the
-    tree has no FastLZ, so the length is the vector's input. -/
+    tree has no FastLZ, so the length is the vector's input.
+    Source: op-revm `l1block.rs` `calculate_tx_l1_cost_fjord` test vector. -/
 theorem op_124665056 :
     estimatedSizeScaled 385 * 16 / 1_000_000 = 4471 ∧
     l1FeeWei 385 1055991687 1 5227 1014213 = 0x5bf1ab43d := by

@@ -346,27 +346,22 @@ example : runStoreGasValues { userStore with isStatic := true }
 
 end SystemAccountingCalls
 
-/-! ## System calls (arc-node: revm's `run_system_call`)
+/-! ## System calls
 
-Arc's system calls — the EIP-2935 history write (executor.rs:377-378, alloy-evm
-`transact_blockhashes_contract_call`) and `ProtocolConfig.feeParams()` (executor.rs:229,
-protocol_config.rs:108-114) — go through `ArcEvm::transact_system_call` (evm.rs:1557-1597):
-before Zero7 revm's `system_call_with_caller` (evm.rs:1572-1574), from Zero7
-`ArcEvmHandler::run_system_call` after loading NativeCoinControl (evm.rs:1576-1589). Both
-are revm-handler 18.1.0 `run_system_call` (handler.rs:123-141): `execution` only — no
-validation, no `pre_execution` (so no warm-up of the caller, the coinbase or an access
-list), no `post_execution` (no refund, no reward). The first frame loads the target and its
-EIP-7702 delegate (execution.rs:20-35), which warms them; the value-0 transfer touches only
-the target (revm-context 16.0.1 journal/inner.rs:447-449, the caller is never loaded). The
-precompile addresses a tx's `pre_execution` warmed stay warm in the block's journal
-(inner.rs:160 clears only the coinbase and the access list), so a post-block call after a
-block with transactions sees them warm; the pre-block call runs on a fresh EVM and does not.
-GASPRICE is 0 (`TxEnv::new_system_tx_with_caller`, system_call.rs:56-68: no gas price). The
-EIP-2935 result is committed (alloy-evm `apply_blockhashes_contract_call`, `db.commit`)
-through revm's state: selfdestructed accounts destroyed, touched empty accounts cleared
-(EIP-161) — the end of tx (`Tx.endTx`). `feeParams()` is never committed
-(protocol_config.rs:99-133 reads the output only); it is a view call and writes nothing, so
-the replay, which keeps its world, agrees.
+Arc's system calls — the EIP-2935 history write and `ProtocolConfig.feeParams()` — run the
+message only: no validation, no pre-execution (so no warm-up of the caller, the coinbase or an
+access list), no post-execution (no refund, no reward); from Zero7 with NativeCoinControl
+warm. The first frame loads the target and its EIP-7702 delegate, which warms them; the
+value-0 transfer touches only the target (the caller is never loaded). The precompile
+addresses a tx warmed stay warm for the rest of the block, so a post-block call after a block
+with transactions sees them warm; the pre-block call runs on a fresh EVM and does not.
+GASPRICE is 0 (the system tx has no gas price). The EIP-2935 result is committed:
+selfdestructed accounts destroyed, touched empty accounts cleared (EIP-161) — the end of tx
+(`Tx.endTx`). `feeParams()` is never committed; it is a view call and writes nothing, so the
+replay, which keeps its world, agrees.
+Source: arc-node 6e76402 crates/evm/src/executor.rs:229, :377-378, crates/evm/src/evm.rs:1557-1599,
+crates/execution-config/src/protocol_config.rs:99-133; revm-handler 18.1.0 handler.rs:123-141,
+execution.rs:20-35; revm-context 16.0.1 journal/inner.rs:160, :447-449; system_call.rs:56-68.
 
 This differs from EELS (`Evm.Frontier.Vm.System.eels`: nothing warm, GASPRICE the base fee,
 nothing destroyed or swept) in the warm target, NativeCoinControl, the post-block
@@ -385,7 +380,7 @@ def systemRule (k : Nat) (target : Evm.Address) (zero7 precompilesWarm : Bool) :
     Evm.Frontier.Vm.System.Rule :=
   { seed := systemSeed k target zero7 precompilesWarm, gasPrice := 0 }
 
-/-- Arc's world after a system call: the message's, then revm's commit (the accounts_to_delete
+/-- Arc's world after a system call: the message's, then the commit (the accounts_to_delete
     and the EIP-161 sweep). -/
 def systemEnd (k : Nat) (o : Evm.Frontier.Vm.Tx.Out) : Evm.Frontier.State :=
   Evm.Frontier.Vm.Tx.endTx k o.env.state o.env.selfDestructSet o.env.touched

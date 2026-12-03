@@ -1,15 +1,10 @@
 /-
   Evm.Arc.Spec.NativeCoin — Circle Arc's native-USDC precompiles.
 
-  Source of truth: `circlefin/arc-node` (Apache-2.0, reth/revm fork); line
-  numbers at commit 6e76402:
-    crates/precompiles/src/precompile_provider.rs       registration (L43-70)
-    crates/precompiles/src/native_coin_authority.rs     NativeCoinAuthority 0x1800…0000
-    crates/precompiles/src/native_coin_control.rs       NativeCoinControl   0x1800…0001
-    crates/precompiles/src/helpers.rs                   metering, guards, transfer
-    crates/precompiles/src/macros.rs                    selector dispatch (L95-135)
-    crates/execution-config/src/native_coin_control.rs  blocklist slot (L23-46)
-    crates/execution-config/src/hardforks.rs            Zero8 activation (L410-411)
+  Source: circlefin/arc-node 6e76402 (Apache-2.0) — crates/precompiles/src/
+  {precompile_provider, native_coin_authority, native_coin_control, helpers, macros}.rs,
+  crates/execution-config/src/{native_coin_control, hardforks}.rs. Each definition below
+  that translates a clause names its file and lines in its own `Source:` line.
 
   On Arc, USDC is the native coin. The ERC-20 surface at 0x3600…0000 is Circle's
   `FiatTokenProxy` → `NativeFiatTokenV2_2`, whose balances ARE native balances:
@@ -20,12 +15,12 @@
   exact Eita↔Arc delta this module closes (blocks 56284998–56285001, every
   divergent tx routed through 0x1800…0000/0001).
 
-  Gas is metered INSIDE the precompile against the forwarded gas (revm `Gas`),
-  step by step, with EIP-2929 warm/cold prices shared with the EVM's access
-  set (the precompile address itself is NOT pre-warmed: the CALL pays its own
-  2600/100). Early reverts charge gas-so-far + a flat 200 penalty
-  (`PRECOMPILE_EARLY_REVERT_GAS_PENALTY`, helpers.rs:82); OOG halts consume all
-  forwarded gas (revm); reverts carry `Error(string)` data (helpers.rs:66).
+  Gas is metered INSIDE the precompile against the forwarded gas, step by step,
+  with EIP-2929 warm/cold prices shared with the EVM's access set (the precompile
+  address itself is NOT pre-warmed: the CALL pays its own 2600/100). Early reverts
+  charge gas-so-far + a flat 200 penalty (`earlyRevertPenalty`); OOG halts consume
+  all forwarded gas; reverts carry `Error(string)` data.
+  Source: arc-node 6e76402 crates/precompiles/src/helpers.rs:66, :82, :176.
 
   Shape: `runTransfer` / `runIsBlocklisted` are the executable semantics over a
   *view* — the world observations the host seam makes, in the order the source
@@ -51,7 +46,8 @@ def nativeCoinControlAddress : Evm.Address :=
     (`ALLOWED_CALLER_ADDRESS = NATIVE_FIAT_TOKEN_ADDRESS`, helpers.rs:31). -/
 def nativeFiatTokenAddress : Evm.Address :=
   Evm.Address.ofNat 0x3600000000000000000000000000000000000000
-/-- EIP-7708 log emitter (revm `SYSTEM_ADDRESS`). -/
+/-- EIP-7708 log emitter.
+    Source: revm 38 `SYSTEM_ADDRESS` (arc-node 6e76402 crates/evm/src/log.rs). -/
 def systemAddress : Evm.Address :=
   Evm.Address.ofNat 0xfffffffffffffffffffffffffffffffffffffffe
 
@@ -67,7 +63,9 @@ def selIsBlocklisted : Nat := 0x8e204c43   -- isBlocklisted(address)
     (execution-config native_coin_control.rs:23); slot = keccak256(pad32(addr) ++ pad32(2)). -/
 def blocklistMappingSlot : Nat := 2
 
-/-! ## Gas constants (helpers.rs:38-46, :82; revm `gas::*`) -/
+/-! ## Gas constants
+
+Source: arc-node 6e76402 crates/precompiles/src/helpers.rs:38-46, :82; revm 38 `gas::*`. -/
 
 def precompileSstoreGas : Nat := 2900    -- PRECOMPILE_SSTORE_GAS_COST
 def coldSloadGas        : Nat := 2100    -- PRECOMPILE_SLOAD_GAS_COST = COLD_SLOAD_COST
@@ -131,7 +129,7 @@ structure TransferView where
   fromNonceZero : Bool     -- pre-Zero8 drain-to-empty check
   fromCodeEmpty : Bool
   toCold        : Bool
-  toEmpty       : Bool     -- revm `is_empty` BEFORE the credit
+  toEmpty       : Bool     -- empty (no code, nonce 0, balance 0) BEFORE the credit
   toSelfdestructed : Bool
   zero8         : Bool     -- ArcHardfork::Zero8 active (hardforks.rs:410)
   deriving Repr
@@ -352,10 +350,7 @@ example : runBurn { typicalBurn with fromBalance := 3 } = .revert 2200 "Insuffic
 
 /-! ## `callFrom(sender, target, data)` — 0x1800…0003 CallFrom, the subcall precompile
 
-Sources: crates/precompiles/src/call_from.rs (decode/encode gas L54-70, init L147,
-complete L166), crates/evm/src/evm.rs (`init_subcall` L884-1100, `complete_subcall`
-L1106-1180, rejection helpers L132-175, registry L1665: allowed callers = MEMO and
-MULTICALL3_FROM, Zero7+). A frame-spawning precompile: it runs a CALL to `target`
+Allowed callers: Memo and Multicall3From, from Zero7. A frame-spawning precompile: it runs a CALL to `target`
 with `msg.sender = sender` (which must be the caller itself or `tx.origin`), value 0,
 and returns `abi(bool success, bytes returnData)` — the precompile itself succeeds
 whenever it is not out of gas; the caller inspects the bool.
@@ -366,7 +361,9 @@ revert with `Error(string)`; a static context spends everything. Success path: A
 decode overhead `100 + 3·⌈len(data)/32⌉`, the target's account access (2600/100,
 plus an EIP-7702 delegate load if any), then the child with limit `rem − rem/64`,
 then encode overhead `100 + 3·⌈len(out)/32⌉`. A child that HALTS (OOG etc., not a
-REVERT) makes the precompile consume its whole gas limit and return `(false, "")`. -/
+REVERT) makes the precompile consume its whole gas limit and return `(false, "")`.
+Source: arc-node 6e76402 crates/precompiles/src/call_from.rs:54-70, :147, :166;
+crates/evm/src/evm.rs:132-175, :884-1180, :1665-1681. -/
 
 def subcallDispatchCost : Nat := 100
 /-- The CallFrom subcall precompile's address.
@@ -399,7 +396,7 @@ def runCallFrom (v : CallFromView) : Outcome :=
     | none   => .revert v.gas msg
   if !v.callerAllowed then dispatch "unauthorized caller"
   -- only past the caller gate does the frame check (`runFrameInitCheck`) run: a value-bearing
-  -- CALL's blocklist reads, and their refusal at 0 gas (Source: arc-node 6e76402 evm.rs:678-685)
+  -- CALL's blocklist reads, and their refusal at 0 gas
   else if v.hasValue && v.valueBlocked then .revert 0 "Blocked address"
   else if !v.isCallScheme then dispatch "subcall precompiles only support CALL scheme"
   else if v.isStatic then .revert v.gas "subcall precompiles cannot be invoked in static context"
@@ -530,7 +527,8 @@ def typicalBlocklist : BlocklistView :=
     isDelegate := false, slotCold := true, sameAsPresent := false, origIsPresent := true
     origZero := true, zero8 := true }
 example : runBlocklist typicalBlocklist = .success (2100 + 20000 + 1125) true := by decide
-/-- The arc-node unit test "blocklist() basic functionality": gas_used 23225 (native_coin_control.rs:448-462). -/
+/-- The reference client's unit test "blocklist() basic functionality": gas_used 23225.
+    Source: arc-node 6e76402 crates/precompiles/src/native_coin_control.rs:448-462. -/
 example : runBlocklist typicalBlocklist = .success 23225 true := by decide
 /-- Un-blocklisting a blocklisted address in the same tx that set it: warm slot, 1 → 0, original 0. -/
 example : runBlocklist { typicalBlocklist with unblock := true, slotCold := false, origIsPresent := false }
@@ -542,17 +540,18 @@ example : runBlocklist { typicalBlocklist with gas := 4024 } = .oog := by decide
 example : runBlocklist { typicalBlocklist with isDelegate := true } = .revert 200 "Delegate call not allowed" := by decide
 example : runBlocklist { typicalBlocklist with isDelegate := true, zero8 := false } = .revert 0 "Delegate call not allowed" := by decide
 
-/-! ## SELFDESTRUCT override — crates/evm/src/opcode.rs `arc_network_selfdestruct_impl` (L64-175)
+/-! ## SELFDESTRUCT override
 
-Arc forks revm's SELFDESTRUCT: when the destructing account's balance is non-zero,
+Arc overrides SELFDESTRUCT: when the destructing account's balance is non-zero,
 before the standard destruct it (1) reverts on a zero-address target with a message,
 (2) reverts (bare) when target = source, (3) reads both parties' blocklist slots
 UNMETERED (fail-open before Zero7, fail-closed after) and reverts "Blocked address"
 on a hit (target first), (4) from Zero8 reverts when the target is already
 destructed, and (5) otherwise emits the EIP-7708 Transfer log. The opcode's own
-gas (5000 + cold/topup) is charged as in revm; every revert keeps the remaining gas.
+gas (5000 + cold/topup) is charged as on Ethereum; every revert keeps the remaining gas.
 Block 2 405 747 (init code `30 ff` with a 1-wei endowment) is case (2): status 0,
-same gas as a success. -/
+same gas as a success.
+Source: arc-node 6e76402 crates/evm/src/opcode.rs:64-392. -/
 
 structure SelfdestructView where
   balancePos : Bool
@@ -579,14 +578,15 @@ def runSelfdestructCheck (v : SelfdestructView) : SelfdestructVerdict :=
     .revert (some "Cannot increase the balance of selfdestructed account")
   else .proceed true
 
-/-! ### Frame init of a value-bearing CALL/CREATE — evm.rs `check_blocklist_and_create_log` (L497-590)
+/-! ### Frame init of a value-bearing CALL/CREATE
 
 Before the sub-frame runs: zero address on either side → revert (no reads);
 `from` then `to` blocklist slots read unmetered → "Blocked address"; destructed
 target → "Cannot increase the balance of selfdestructed account"; self-transfer
 → no log; else the EIP-7708 Transfer log. A revert here spends 0 gas of the
-forwarded pool (`metered_revert` with `meter_sloads = false`); the CALL's own
-charges were already taken by the opcode. -/
+forwarded pool (the reads are unmetered); the CALL's own charges were already taken
+by the opcode.
+Source: arc-node 6e76402 crates/evm/src/evm.rs:497-590. -/
 structure FrameInitView where
   fromZero : Bool
   toZero : Bool
@@ -675,24 +675,26 @@ def runIsBlocklisted (v : IsBlocklistedView) : Outcome :=
 def runUnknownSelector (gas : Nat) (tooShort : Bool) : Outcome :=
   earlyRevert (0, gas) (if tooShort then "Input too short" else "Invalid selector")
 
-/-! ## Unmetered warming outside the precompiles (arc-node crates/evm)
+/-! ## Unmetered warming outside the precompiles
 
 Two client-side reads leave keys WARM without charging gas, which the precompile
 and later CALLs then observe (this is where the residual −2500 / −2000 deltas came
 from before the host modelled them):
 
-* `handler.rs check_blocklist` (L157-178): pre-execution `journal.sload` of the
-  blocklist slot of `tx.from`, and of `tx.to` when the tx carries value. The sload
-  loads NativeCoinControl 0x1800…0001 (account warm) and warms those slots.
-* `evm.rs check_blocklist_and_create_log` (L499-590): every value-bearing CALL/CREATE
-  frame-init reads both parties' blocklist slots the same way (`meter_sloads = false`).
-  Its Zero7+ selfdestructed-target probe is checkpoint-reverted (target stays cold).
+* before execution (`txPrewarmSlots`): a read of the blocklist slot of `tx.from`, and of
+  `tx.to` when the tx carries value. It warms NativeCoinControl 0x1800…0001 (account)
+  and those slots.
+* the frame check (`runFrameInitCheck`): every value-bearing CALL/CREATE frame-init reads
+  both parties' blocklist slots the same way. From Zero7 its destructed-target probe warms
+  nothing (`frameInitWarmsTarget`).
+Source: arc-node 6e76402 crates/evm/src/handler.rs:153-178, crates/evm/src/evm.rs:497-590.
 
 Host seam: `arc-tx-prewarm!` / `arc-value-transfer-prewarm!` (src/chains/arc-precompiles.lisp).
 That frame-init also reverts value moves to the zero address or a selfdestructed target:
 `runFrameInitCheck` (above) models it. -/
 
-/-- Keys warmed before a tx executes (handler.rs check_blocklist). -/
+/-- Keys warmed before a tx executes.
+    Source: arc-node 6e76402 crates/evm/src/handler.rs:153-178. -/
 def txPrewarmSlots (txFrom : Nat) (txTo : Option Nat) (txValue : Nat) : List Nat :=
   [txFrom] ++ (match txTo with | some t => if txValue ≠ 0 then [t] else [] | none => [])
 
