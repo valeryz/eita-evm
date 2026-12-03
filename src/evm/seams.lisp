@@ -20,7 +20,7 @@
 (defvar *chain-value-transfer-hook* nil
   "When set: (lambda (from to value &optional (emit-log t))) — a chain's frame-init
    check for a value-bearing frame (Arc: zero-address / blocklist / destructed-target
-   reverts plus unmetered blocklist-slot warming, evm.rs check_blocklist_and_create_log).
+   reverts plus unmetered blocklist-slot warming, Evm.CL.FrameHook.arcFrameInit).
    Returns NIL to proceed or (values :revert output gas-spent). Call it ONLY through
    `chain-frame-init`.")
 

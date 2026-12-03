@@ -3,10 +3,10 @@
 ;;;; 0x1800…0000 NativeCoinAuthority `transfer` / `mint` / `burn` / `totalSupply`
 ;;;; 0x1800…0001 NativeCoinControl   `isBlocklisted(account)`
 ;;;;
-;;;; Spec: lean/Evm/Arc/Spec/NativeCoin.lean (`runTransfer` / `runIsBlocklisted`,
-;;;; kernel-checked examples), ported clause-by-clause from circlefin/arc-node
-;;;; @6e76402 crates/precompiles/src/{native_coin_authority,native_coin_control,
-;;;; helpers,macros}.rs. Every gas number here comes from the EMITTED
+;;;; Spec: lean/Evm/Arc/Spec/NativeCoin.lean (`runTransfer`, `runMint`, `runBurn`,
+;;;; `runIsBlocklisted`, `runBlocklist`, `runCallFrom`, `runFrameInitCheck`,
+;;;; `runSelfdestructCheck`, kernel-checked examples); each function here follows its
+;;;; spec definition step by step. Every gas number here comes from the EMITTED
 ;;;; `spec-arc-*` functions (src/generated/host.lisp ← Evm.Arc.Spec.NativeCoin);
 ;;;; this file is the hand-written seam: world reads/writes, warm/cold via the
 ;;;; tx access set, journaling, and the control flow in the spec's step order.
@@ -26,10 +26,10 @@
 (defconstant +arc-native-coin-authority+ #x1800000000000000000000000000000000000000)
 (defconstant +arc-native-coin-control+   #x1800000000000000000000000000000000000001)
 (defconstant +arc-native-fiat-token+     #x3600000000000000000000000000000000000000)
-(defconstant +arc-blocklist-mapping-slot+ 2) ; execution-config native_coin_control.rs:23
-(defconstant +arc-total-supply-slot+ 2)      ; TOTAL_SUPPLY_STORAGE_KEY = [0..0, 2] (native_coin_authority.rs:47-49)
-(defconstant +arc-system-address+ #xfffffffffffffffffffffffffffffffffffffffe) ; EIP-7708 log emitter (revm SYSTEM_ADDRESS)
-;; keccak256("Blocklisted(address)") / keccak256("UnBlocklisted(address)") — native_coin_control.rs:85-91
+(defconstant +arc-blocklist-mapping-slot+ 2) ; Evm.Arc.Spec.NativeCoin.blocklistMappingSlot
+(defconstant +arc-total-supply-slot+ 2)      ; NativeCoinAuthority's total-supply slot (NativeCoin, mint/burn)
+(defconstant +arc-system-address+ #xfffffffffffffffffffffffffffffffffffffffe) ; Evm.Arc.Spec.NativeCoin.systemAddress (EIP-7708 log emitter)
+;; keccak256("Blocklisted(address)") / keccak256("UnBlocklisted(address)") (NativeCoin.runBlocklist's events)
 (defconstant +arc-blocklisted-topic+   #x917c251bb231c4b997a420bebe47edad5c20e70715da16c38e9b2e172e44ab92)
 (defconstant +arc-unblocklisted-topic+ #xbc3fe0fc667d12a7a22748747f024a7d971127ffc48f6622675d3e97a2591a51)
 (defconstant +erc20-transfer-topic+ #xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef)
@@ -37,19 +37,19 @@
 (defun arc-7708-log! (from to value)
   "EIP-7708 `Transfer(from, to, value)` log from SYSTEM_ADDRESS (2 indexed topics +
    32-byte data) — emitted by the client for every native value move except
-   self-transfers (evm.rs create_eip7708_transfer_log; precompile emit_event)."
+   self-transfers (`Stmt.chainLog`; NativeCoin's `transferLogGas`)."
   (unless (= from to)
     (observe-log! +arc-system-address+ (list +erc20-transfer-topic+ from to) (arc-abi-u256 value))))
 
 (defparameter *arc-zero6* t
-  "ArcHardfork::Zero6 active for the current block. arc-node HEAD encodes only the
-   Zero6+ precompile rules (account-load costs and the +25000 empty-recipient
-   surcharge are ungated in helpers.rs; the tests call them \"Zero6\"), so blocks
+  "ArcHardfork::Zero6 active for the current block. The spec (Evm.Arc.Spec.NativeCoin)
+   encodes only the Zero6+ precompile rules (account-load costs and the +25000
+   empty-recipient surcharge, ungated), so blocks
    before Zero6 (testnet ts < 1779894517; mainnet: none) are NOT reproducible from
    the source — the driver refuses them loudly rather than run a partial model.")
 (defparameter *arc-zero7* nil
   "Zero7 active for the block being replayed. Gates the CallFrom precompile
-   (evm.rs:1672 registers 0x1800…0003 only from Zero7).")
+   (`arc-precompile-p`: 0x1800…0003 is CallFrom only from Zero7).")
 
 (defparameter *arc-zero8* nil
   "ArcHardfork::Zero8 active for the current block (by timestamp; hardforks.rs:410-411).
@@ -66,8 +66,7 @@
 
 (defun arc-abi-word (input-ptr input-len i)
   "Argument word I (after the 4-byte selector) as an integer, NIL if the input is
-   short. Trailing bytes beyond the head are accepted (arc-node test
-   `total_supply_accepts_extra_input`)."
+   short. Trailing bytes beyond the head are accepted (NativeCoin's `argsOk`)."
   (let ((off (+ 4 (* 32 i))))
     (when (<= (+ off 32) input-len)
       (loop with v = 0 for k below 32
@@ -110,7 +109,7 @@
 
 ;;; --- Metered execution -------------------------------------------------------
 ;;; Each handler returns (values gas-used output success). OOG = all forwarded
-;;; gas, empty output, failure (revm halt). Revert = gas-so-far (+ penalty on
+;;; gas, empty output, failure (NativeCoin's `Outcome.oog`). Revert = gas-so-far (+ penalty on
 ;;; the early paths), Error(string) output, failure.
 
 (defmacro arc-with-meter ((used remaining gas) &body body)
@@ -180,7 +179,7 @@
               (charge (spec-arc-precompile-sstore-gas))
               (when (destroyed-p to)
                 (revert "Cannot increase the balance of selfdestructed account"))
-              (let ((to-empty (account-dead-p to)))            ; revm is_empty, before the credit
+              (let ((to-empty (account-dead-p to)))            ; `toEmpty`: empty before the credit
                 (when to-empty (charge (spec-arc-empty-account-gas)))
                 ;; journal transfer(from, to, amount): both balances journaled + touched
                 (journal-balance! (current-arena) from)
@@ -402,8 +401,7 @@
   (values gas #() nil))
 
 (defun arc-call-from (caller kind input-ptr input-len gas is-static value)
-  "CallFrom — evm.rs frame_init/init_subcall/complete_subcall + call_from.rs, in
-   `runCallFrom` order. The child is a real CALL frame: cb-call re-entered with
+  "CallFrom, in Evm.Arc.Spec.NativeCoin.runCallFrom order. The child is a real CALL frame: cb-call re-entered with
    *current-address* bound to the spoofed SENDER (cb-call seeds the child\'s
    caller from it), value 0, limit rem − rem/64. cb-call charges the target
    access itself (it is warm by then: 100, plus any EIP-7702 delegate load), so
@@ -466,12 +464,11 @@
                      (unless (null-pointer-p out-ptr) (foreign-free out-ptr))
                      (cond
                        ((eq *last-sub-outcome* :halt)
-                        ;; complete_subcall: a halted child costs the whole limit,
-                        ;; and the precompile still RETURNS (false, "") — unless the
+                        ;; runCallFrom's `childHalted`: a halted child costs the whole
+                        ;; limit, and the precompile still RETURNS (false, "") — unless the
                         ;; metered cost (overhead + access + the child's whole limit +
                         ;; encode) exceeds the limit, i.e. the encode overhead does not
-                        ;; fit in the retained 1/64: then it is an OOG (evm.rs
-                        ;; complete_subcall: gas_used = max(limit, metered), record fails).
+                        ;; fit in the retained 1/64: then it is an OOG.
                         (when (> (+ used child-gas (spec-arc-abi-copy-gas 0)) gas) (oog))
                         (values gas (arc-abi-bool-bytes nil #()) t))
                        (t
@@ -480,20 +477,19 @@
                           (values total (arc-abi-bool-bytes ok out) t))))))
               (foreign-free params) (foreign-free result))))))))
 
-;;; --- Block-level system state (arc-node crates/evm/src/executor.rs) -----------
+;;; --- Block-level system state (Evm.Arc.Spec.BlockSystem) -----------------------
 ;;; Two effects per block besides the txs, both applied by the block executor:
 ;;;   pre-block  EIP-2935: system call into the history contract with the parent
 ;;;              hash (apply_pre_execution_changes; Prague is at genesis on Arc).
 ;;;   post-block SystemAccounting.storeGasValues(n, {gasUsed, gasUsedSmoothed,
 ;;;              nextBaseFee}) — a system call into 0x1800…0002 that `write`s one
-;;;              packed word into a 64-slot ring buffer (system_accounting.rs:
+;;;              packed word into a 64-slot ring buffer (BlockSystem.packGasValues:
 ;;;              slot = keccak(pad32(n mod 64) ‖ pad32(1)); word[8..16]=nextBaseFee,
 ;;;              [16..24]=gasUsedSmoothed, [24..32]=gasUsed, big-endian u64s).
-;;;              The values come from executor.rs compute_gas_values: fee params
+;;;              The values come from BlockSystem.computeGasValues: fee params
 ;;;              via a system call to ProtocolConfig.feeParams() (defaults when
-;;;              that call fails, e.g. at genesis), EMA smoothing
-;;;              (gas_fee.rs determine_ema_parent_gas_used), the fixed-point
-;;;              EIP-1559 variant (arc_calc_next_block_base_fee), the ProtocolConfig
+;;;              that call fails, e.g. at genesis), EMA smoothing (emaGasUsed), the
+;;;              fixed-point EIP-1559 variant (nextBaseFee), the ProtocolConfig
 ;;;              min/max clamp and the chainspec absolute clamp. The client also
 ;;;              validates that the header's extra_data encodes that nextBaseFee —
 ;;;              so every header carries the value to gate against.
@@ -593,12 +589,11 @@
             :min-base-fee (w 3) :max-base-fee (w 4) :block-gas-limit (w 5)))))
 
 ;;; --- PQ precompile 0x1800…0004 — SLH-DSA-SHA2-128s (FIPS 205) --------------
-;;; Spec: lean/Evm/Arc/Spec/Pq.lean (`run`, kernel-checked examples), ported from
-;;; arc-node crates/pq-precompile/src/lib.rs @6e76402. Gas is 230000 + 6 per
+;;; Spec: lean/Evm/Arc/Spec/Pq.lean (`run`, kernel-checked examples). Gas is 230000 + 6 per
 ;;; 32-byte message word and does NOT depend on the verdict, so no gas gate can
 ;;; catch a wrong bool here — which is why the verification itself is not
-;;; reimplemented: c/libeita_pq links the SAME `slh-dsa` crate (rust/pq) that
-;;; arc-node calls. SPHINCS+ round-3.1 and FIPS 205 SLH-DSA are different
+;;; reimplemented: c/libeita_pq links the SAME `slh-dsa` crate (rust/pq) as Arc's
+;;; client (Evm.Arc.Spec.Pq). SPHINCS+ round-3.1 and FIPS 205 SLH-DSA are different
 ;;; functions (FIPS 205 prefixes the message with a domain separator and context
 ;;; length), so a lookalike C library would answer `false` where the chain says
 ;;; `true`, at identical cost.
@@ -741,9 +736,9 @@
         (t (error "arc precompile ~40,'0x is not one of Arc's" addr))))))
 
 (defun arc-precompile-p (addr)
-  "Addresses the Arc client intercepts. NativeCoinAuthority/Control, SystemAccounting and
-   PQ are in the provider's lookup from genesis (precompile_provider.rs:46-67); CallFrom is
-   NOT — evm.rs:1672 registers it only once Zero7 is active. Before Zero7 the address holds
+  "Arc's precompile addresses. NativeCoinAuthority/Control, SystemAccounting and PQ are
+   precompiles from genesis; CallFrom only once Zero7 is active, and then only as the target
+   of a CALL or STATICCALL (NativeCoin.callFromIntercepts). Before Zero7 the address holds
    the genesis 1-byte placeholder 0x01, so a call runs that code and halts exceptionally,
    burning the whole forwarded pool (Arc block 12998407: a Multicall3From batch whose first
    callFrom consumes all 265511 forwarded gas and reverts the batch; executing the
@@ -753,35 +748,32 @@
       (= addr +arc-pq+)
       (and *arc-zero7* (= addr +arc-call-from+))))
 
-;;; --- Unmetered pre-execution / frame-init warming (arc-node crates/evm) ------
-;;; handler.rs check_blocklist (L157-178): before execution the client reads the
-;;; blocklist slot of tx.from — and of tx.to when tx value > 0 — through
-;;; `journal.sload`, which (a) loads NativeCoinControl 0x1800…0001 into the warm
-;;; set and (b) warms those slots. Unmetered ("blocklist SLOADs are unmetered",
-;;; validate_initial_tx_gas). Later CALLs to 0x1800…0001 therefore cost 100, and
-;;; the precompile's is_blocklisted(sender) read costs 100 — exactly the −2500 /
-;;; −2000 residuals seen before this hook existed.
-;;; evm.rs check_blocklist_and_create_log (L499-590): every value-bearing
-;;; CALL/CREATE frame-init reads both parties' blocklist slots the same way
-;;; (`meter_sloads = false`). The Zero7+ selfdestructed-target probe is
-;;; checkpoint-reverted, so it does NOT warm the target account.
+;;; --- Unmetered pre-execution / frame-init warming --------------------------------
+;;; Evm.Arc.Spec.NativeCoin.txPrewarmSlots: before execution the client reads the
+;;; blocklist slot of tx.from — and of tx.to when tx value > 0 — which (a) warms
+;;; NativeCoinControl 0x1800…0001 and (b) warms those slots, unmetered. Later CALLs to
+;;; 0x1800…0001 therefore cost 100, and the precompile's is_blocklisted(sender) read
+;;; costs 100 — exactly the −2500 / −2000 residuals seen before this hook existed.
+;;; runFrameInitCheck (Evm.CL.FrameHook.arcFrameInit): every value-bearing CALL/CREATE
+;;; frame-init reads both parties' blocklist slots the same way, unmetered. From Zero7
+;;; the destructed-target probe does NOT warm the target account (frameInitWarmsTarget).
 ;;; That frame-init also REVERTS value moves involving the zero address, a
 ;;; blocklisted party or a selfdestructed target (`arc-value-transfer-prewarm!`
 ;;; below), at every call site: cb-call, cb-create and the top-level tx in
 ;;; apply-tx (Arc block 21 418 236 exercises the top-level case).
 (defun arc-tx-prewarm! (from to value)
-  "handler.rs check_blocklist: warm NativeCoinControl + the sender's blocklist
-   slot, and the recipient's when the tx carries value."
+  "Evm.Arc.Spec.NativeCoin.txPrewarmSlots: warm NativeCoinControl + the sender's
+   blocklist slot, and the recipient's when the tx carries value."
   (access-addr! +arc-native-coin-control+)
   (access-slot! +arc-native-coin-control+ (arc-blocklist-slot from))
   (when (and to (plusp value))
     (access-slot! +arc-native-coin-control+ (arc-blocklist-slot to))))
 
 (defun arc-blocklisted-unmetered-p (acct)
-  "evm.rs opcode.rs is_blocklisted: an UNMETERED host sload of the blocklist slot
-   (it still warms the slot and the control contract)."
-  ;; Ordinary revert-scoped warming, like any journal sload: arc-node reads this slot
-  ;; through `journal.sload` (evm.rs is_address_blocklisted), so a revert un-warms it.
+  "An UNMETERED read of ACCT's blocklist slot (Evm.CL.FrameHook.arcRead): it still warms
+   the slot and the control contract."
+  ;; Ordinary revert-scoped warming, like any SLOAD's, so a revert of the frame that read
+  ;; it un-warms it.
   ;; Forcing it to survive reverts makes block 21 150 901 tx 20 undercharge by 2000.
   ;; The scope is the CALLER's: the probe runs before the child's save point, so the
   ;; child's own revert keeps it (Arc 34 446 946 tx 8 overcharged 2000 when it did not).
@@ -839,8 +831,7 @@
   (unless (= from to) (arc-7708-log! from to value)))
 
 (defun arc-selfdestruct-check (a b bal)
-  "arc_network_selfdestruct_impl (evm.rs opcode.rs:64-175, check_selfdestruct_accounts
-   :258-345), mirrored by Evm.Arc.Spec.NativeCoin.runSelfdestructCheck. Only a
+  "Arc's SELFDESTRUCT rules, Evm.Arc.Spec.NativeCoin.runSelfdestructCheck. Only a
    non-zero balance triggers the Arc rules; each failure is a REVERT that keeps the
    remaining gas (the opcode's 5000 was already charged): zero target → message;
    self target → bare revert; blocklisted target/source → \"Blocked address\";
