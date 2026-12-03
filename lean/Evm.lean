@@ -54,6 +54,7 @@ import Evm.CL.EffectSstoreProof        -- the derived cb-sstore = every fork's S
 import Evm.CL.EffectSloadProof         -- the derived cb-sload = every fork's SLOAD
 import Evm.CL.EffectCreateProof        -- the derived cb-create = every fork's CREATE/CREATE2
 import Evm.CL.EffectCallProof          -- the derived cb-call = every fork's CALL family
+import Evm.CL.FrameHookProof           -- a chain's frame-init hook runs in the caller's scope (CALL, CREATE, Arc)
 import Evm.CL.EffectTxProof            -- the derived apply-tx = every fork's processTransaction (Evm.Frontier.Vm.Tx)
 import Evm.CL.EffectSystemProof        -- the derived system call = every fork's system transaction (Evm.Frontier.Vm.System)
 import Evm.CL.EffectBlockProof         -- the derived block credits = every fork's rewards + withdrawals (Evm.Frontier.Vm.Block)

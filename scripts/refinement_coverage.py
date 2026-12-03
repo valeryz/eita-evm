@@ -757,7 +757,7 @@ COMPONENTS = [
     ("spec", "EVM spec, Frontier to Osaka (Amsterdam staged)", "lean/Evm",
      "lean/Evm/<Fork>/* lean/Evm/BaseTypes.lean lean/Evm/Forks.lean lean/Evm/Testnets.lean"),
     ("effect", "Effect layer (callbacks, apply-tx, settlement, journal)", "lean/Evm/CL",
-     "CL/Effect* CL/Journal* CL/StorageCache.lean CL/WordOps.lean CL/LimbC.lean"),
+     "CL/Effect* CL/FrameHook* CL/Journal* CL/StorageCache.lean CL/WordOps.lean CL/LimbC.lean"),
     ("ir", "IR compiler (chunks, symbolic execution)", "lean/Evm/IR", "lean/Evm/IR/*"),
     ("x86", "x86-64 backend", "lean/Evm/CL/X86", "CL/X86* CL/X86/* CL/OpInstrs.lean"),
     ("emit", "Gas, header and host emitters", "lean/Evm/CL",

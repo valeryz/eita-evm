@@ -139,7 +139,7 @@ callback returns and its transfer facts. The storage primitives print as C (the 
 | `runCall g r body` | r := `c.child h g` (the theorem: `runSub` on `Call.child`) | `(run-call-frame! kind self to value input-ptr input-len code-addr g)` | = `runSub` on `Call.child`: the native interpreter on the code address's code (the delegate's under EIP-7702), caller/value/static by kind; empty code returns at once with all its gas (a property of the interpreter); journal absorbed |
 | `callRow …` | identity | `with-observed-frame` (kind, selector, input length, gas used = charged + stipend − charge) | observers only |
 | `chainCall a … rest` | `rest` (no chain precompile) | Arc's `*chain-precompile-hook*` via `chain-precompile-call!` (rolls back to the save point on failure) | outside the Ethereum theorem |
-| `chainCallVeto g s d w r veto rest` | `rest` | `(chain-frame-init s d w :emit-log nil)` before the save point and the fail-fast (CALL, CREATE): the warmth of its reads stays in the caller's scope | outside the Ethereum theorem |
+| `chainCallVeto g s d w r veto rest` | the chain's hook `Ctx.frameInit` on the caller's state, then `rest` (or `veto`); none: `rest` | `(chain-frame-init s d w :emit-log nil)` before the save point and the fail-fast (CALL, CREATE) | Ethereum theorems: no hook. No `save` may enclose it (`Stmt.hookInFrame`, an obligation of `toDefunChild`); `FrameHookProof`: for any hook, a failed child leaves the post-hook world (Arc: the blocklist slots stay warm) |
 | `chainLog s d w` | identity | `*chain-value-transfer-log-hook*` (Arc's EIP-7708 log) | outside the Ethereum theorem |
 | `warmSys` | accessed ∪= `Ctx.sysSeed`, in order | `(warm-system-seed!)`: `access-addr!` over `*system-seed*` | `*system-seed*` = the chain rule's `System.Rule.seed` (EELS: empty; Arc: `BlockSystem.systemSeed`) |
 
@@ -349,7 +349,7 @@ is journaled.
   destroyed / touched / accessed / created sets, refund counter, accessed slots and
   original cache equal; gas, pushed word and return data the same; out of gas exactly below
   the charge. Assumptions: the child never ends with more gas than it was given; the
-  creator's stack has room for the result. Arc's chain veto is outside (meaning "no veto").
+  creator's stack has room for the result. The chain's frame-init hook is outside (no hook; `FrameHookProof`).
 * `create_binding`: every fork's CREATE and CREATE2 as the IR binds them
   (`Terminator.stepHandler`, then the yield through the fork's `runYieldOf`) are the
   native part then `Create.run` at that fork's rules — 44 fork × kind cases (CREATE2 is no

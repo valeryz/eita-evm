@@ -21,8 +21,9 @@ same input and gas, and given the same result
 
 Assumptions, stated: the child never ends with more gas than it was given (`hmono`); the
 caller's stack has room for the flag (`hlen`; the operands were just popped). Arc's chain
-precompile, frame-init veto and transfer log are outside the theorem (their meaning is "no
-chain rule"). -/
+precompile and transfer log are outside the theorem (their meaning is "no chain rule"), and so
+is the chain's frame-init hook (`ctxOf` installs none; `Evm.CL.FrameHookProof` proves where it
+runs for any hook). -/
 
 set_option linter.unusedSimpArgs false
 
@@ -250,13 +251,14 @@ structure Bound (k : Nat) (n : Native)
   child  : c.child = oracle runSub n.frame.env (childMsg (Rules.ofOrd k) n)
   pre    : c.pre = pre (env2S k n)
   input  : c.input = n.input
+  hook   : c.frameInit = none
 
 theorem kindNat_eq (kd : Kind) (m : Nat) : (kindNat kd = m) ↔
     (match kd with | .call => m = 0 | .callcode => m = 1 | .delegatecall => m = 2 | .staticcall => m = 3) := by
   cases kd <;> simp [kindNat] <;> omega
 
 set_option maxHeartbeats 4000000 in
-theorem afterPlan_run (c : Ctx) (h : HState) :
+theorem afterPlan_run (c : Ctx) (h : HState) (hk : c.frameInit = none) :
     afterPlan.run c h =
       if c.nat "avail" < c.nat "charge" + c.nat "fwd" then
         { h with gas := h.gas + (c.nat "charge" + c.nat "fwd") }
@@ -264,7 +266,7 @@ theorem afterPlan_run (c : Ctx) (h : HState) :
               || c.bool "deep" then
         { h with gas := h.gas + (c.nat "charge" - c.nat "stip"), out := 0 }
       else proceed.run { c with snaps := fun y => if y = "snap" then h else c.snaps y } h := by
-  simp only [afterPlan, Stmt.run, BExp.eval, GExp.eval, WExp.eval, AExp.eval]
+  simp only [afterPlan, Stmt.run, Ctx.frameInitRun, hk, BExp.eval, GExp.eval, WExp.eval, AExp.eval]
   -- v4.29: simp leaves the two sides printing identically but not
   -- syntactically equal (hidden instance arguments); kernel defeq closes.
   try rfl
@@ -456,7 +458,7 @@ theorem afterPlan_refines (k : Nat) (n : Native) pre runSub (c : Ctx) (h : HStat
   have hl : ¬ n.frame.stack.length ≥ Evm.Frontier.Vm.stackLimit := Nat.not_le.mpr hlen
   have hst : (planS k n).stipend ≤ (planS k n).charge := plan_stip_le _ _ _ _ _ _ _
   unfold Evm.Frontier.Vm.Call.run
-  rw [start_eq, afterPlan_run]
+  rw [start_eq, afterPlan_run c _ hB.hook]
   simp only [hB.avail, hB.charge, hB.fwd, hB.stip]
   by_cases hG : n.frame.gasLeft < (planS k n).charge + (planS k n).forward
   · simp only [hG, ite_true]
@@ -561,7 +563,7 @@ theorem call_refines (k : Nat) (n : Native)
   by_cases h10 : k ≥ 10 <;> cases hd : dS n <;>
     simp only [h10, decide_true, decide_false, Option.isSome_none, Option.isSome_some, Bool.false_eq_true,
       ite_true, ite_false, Option.getD_some] <;>
-    refine afterPlan_refines k n pre runSub _ _ ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ ?_
+    refine afterPlan_refines k n pre runSub _ _ ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ ?_
       hmono hpmono hlen
   all_goals (try dsimp only)
   all_goals (try simp only [String.reduceEq, ↓reduceIte, Bool.false_eq_true, ite_false, ite_true])
