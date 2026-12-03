@@ -447,7 +447,7 @@
              (t (let ((ad (be-read a 20))
                       (code (let ((v (make-array n :element-type '(unsigned-byte 8))))
                               (dotimes (i n v) (setf (aref v i) (mem-aref b :uint8 i))))))
-                  ;; revm journals a code change; here (a fresh token account, the factory's
+                  ;; a code change is journaled; here (a fresh token account, the factory's
                   ;; collision rule) the creation entry undoes it, and the existence mark its own
                   (eita.evm::mark-account-present! (current-arena) ad)
                   (journal-push! (current-arena) 10 ad 0 1)

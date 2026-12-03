@@ -13,6 +13,7 @@
 'Evm.CL.FrameHook.call_failure_keeps_hook' depends on axioms: [propext, Quot.sound]
 'Evm.CL.FrameHook.create_failure_keeps_hook' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Evm.CL.FrameHook.arc_call_failure_keeps_blocklist_warm' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Evm.CL.FrameHook.arc_callfrom_gate_first' depends on axioms: [propext, Quot.sound]
 'Evm.CL.EffectEndTx.endTx_refines' depends on axioms: [propext, Quot.sound]
 'Evm.CL.EffectSelfdestruct.selfdestruct_refines' depends on axioms: [propext, Classical.choice, Quot.sound]
 'Evm.CL.EffectSettle.settle_refines' depends on axioms: [propext, Classical.choice, Quot.sound]

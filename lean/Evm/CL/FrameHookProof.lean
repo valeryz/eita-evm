@@ -4,8 +4,8 @@ import Evm.Arc.Spec.NativeCoin
 
 /-! # CL/FrameHookProof — a chain's frame-init hook runs in the caller's scope
 
-A chain may hook the start of a value-bearing frame (`Ctx.frameInit`, Arc: arc-node
-`before_frame_init`, whose unmetered blocklist reads warm two storage slots). The hook runs
+A chain may hook the start of a value-bearing frame (`Ctx.frameInit`, Arc: `arcFrameInit`,
+whose unmetered blocklist reads warm two storage slots). The hook runs
 before the child's save point, so what it does belongs to the CALLER: the child's rollback
 cannot undo it. Placing it after the save point was the Arc bug at block 34,446,946: a
 reverted child un-warmed the slots and a later read paid 2,100 instead of 100.
@@ -17,7 +17,7 @@ reverted child un-warmed the slots and a later read paid 2,100 instead of 100.
   (`call_failure_keeps_hook`, `create_failure_keeps_hook`): when the child fails, the
   caller's world is exactly the post-hook world (CREATE: with its own warm-up of the new
   address and the creator's nonce bump), so the hook's effects stay and the child's go.
-* Arc's hook (`arcFrameInit`, the reads of `check_blocklist_and_create_log` with
+* Arc's hook (`arcFrameInit`, CallFrom's caller gate, the blocklist reads and
   `runFrameInitCheck`'s verdict): after a value-bearing CALL whose child fails, both
   parties' blocklist slots are warm, and a later read of the sender's is charged the warm
   price (`arc_call_failure_keeps_blocklist_warm`). -/
@@ -166,7 +166,7 @@ end create
 section arc
 open Evm.Arc.Spec.NativeCoin
 
-/-- One unmetered blocklist read (arc-node `is_address_blocklisted`, a `journal.sload`): the
+/-- One unmetered blocklist read (`NativeCoin.blocklistMappingSlot`'s slot, as an SLOAD warms it): the
     control contract and the slot of `a` (`slot`: the `isBlocklisted` mapping's,
     keccak(pad(a) ‖ pad(2)) — the seam's `arc-blocklist-slot`) warm; is it set? -/
 def arcRead (slot : Evm.Address → Evm.U256) (h : HState) (a : Evm.Address) : HState × Bool :=
@@ -175,20 +175,52 @@ def arcRead (slot : Evm.Address → Evm.U256) (h : HState) (a : Evm.Address) : H
             slots := Evm.Frontier.Vm.Tx.insSlot h.slots k },
    decide (h.state.getStorage nativeCoinControlAddress (slot a) ≠ 0))
 
-/-- Arc's frame-init hook (`check_blocklist_and_create_log`): no read when either party is
-    the zero address; the sender's slot, then — unless the sender is blocked — the
-    recipient's; the verdict is `runFrameInitCheck`'s (`enc`: the revert's output, the
-    seam's `arc-revert-bytes`). The destructed-target probe warms nothing (from Zero7 it
-    runs inside its own checkpoint). -/
-def arcFrameInit (slot : Evm.Address → Evm.U256) (enc : Option String → Evm.Bytes) : FrameInit :=
+/-- Arc's frame-init hook. First CallFrom's caller gate (from Zero7, when the frame targets
+    0x1800…0003; `NativeCoin.runCallFrom`): a caller outside it (`allowed`) is refused for
+    `subcallDispatchCost` with no read. Then the frame check: no read when either party is the
+    zero address; the sender's slot, then — unless the sender is blocked — the recipient's;
+    the verdict is `runFrameInitCheck`'s (`enc`: the revert's output, the seam's
+    `arc-revert-bytes`), at no gas; an allowed CallFrom that passes it is then refused for its
+    value (`runCallFrom`'s `hasValue` step), again `subcallDispatchCost`. The
+    destructed-target probe warms nothing from Zero7 (`frameInitWarmsTarget`). -/
+def arcFrameInit (slot : Evm.Address → Evm.U256) (enc : Option String → Evm.Bytes)
+    (zero7 : Bool) (allowed : Evm.Address → Bool) : FrameInit :=
   fun s d _ h =>
+    let cf := zero7 && decide (d = callFromAddress)
+    if cf && !allowed s then (h, some (enc (some "unauthorized caller"), subcallDispatchCost)) else
     let (h1, fb) := arcRead slot h s
     let (h2, tb) := arcRead slot h1 d
     let v := runFrameInitCheck
       { fromZero := decide (s = 0), toZero := decide (d = 0), fromBlocked := fb, toBlocked := tb,
         toDestructed := h.destroyed.contains d, selfTransfer := decide (s = d) }
     (if s = 0 ∨ d = 0 then h else if fb then h1 else h2,
-     match v with | .revert m => some (enc m) | .proceed _ => none)
+     match v with
+     | .revert m => some (enc m, 0)
+     | .proceed _ =>
+       if cf then some (enc (some "subcall precompiles do not support value transfers"), subcallDispatchCost)
+       else none)
+
+/-- **CallFrom's gate comes first.** A value-bearing CALL to CallFrom from a caller outside
+    the registry: the hook reads nothing (the caller's slots stay as they were, no blocklist
+    slot is warmed) and the CALL costs its plan less the stipend plus the 100 of the refusal —
+    whatever the caller's balance (no balance or depth check is reached). -/
+theorem arc_callfrom_gate_first (slot : Evm.Address → Evm.U256) (enc : Option String → Evm.Bytes)
+    (allowed : Evm.Address → Bool) (c : Ctx) (h : HState)
+    (hk : c.frameInit = some (arcFrameInit slot enc true allowed))
+    (hkind : c.nat "kind" = 0) (hval : c.word "value" ≠ 0)
+    (hto : c.addr "to" = callFromAddress) (hna : allowed (c.addr "self") = false)
+    (hg : ¬ c.nat "avail" < c.nat "charge" + c.nat "fwd") :
+    let R := EffectCall.afterPlan.run c h
+    R.slots = h.slots ∧ R.accessed = h.accessed ∧
+    R.gas = h.gas + (c.nat "charge" - c.nat "stip" + subcallDispatchCost) := by
+  intro R
+  have hguard : ((BExp.kindEq 0).and (BExp.pos EffectCall.value)).eval c h = true := by
+    simp [BExp.eval, WExp.eval, hkind]; exact decide_eq_true hval
+  have hfi : c.frameInitRun (.and (.kindEq 0) (.pos EffectCall.value)) EffectCall.self EffectCall.to
+      EffectCall.value h = (h, some (enc (some "unauthorized caller"), subcallDispatchCost)) := by
+    simp [Ctx.frameInitRun, hk, hguard, arcFrameInit, AExp.eval, hto, hna]
+  simp [R, EffectCall.afterPlan, Stmt.run, GExp.eval, hg, hfi, EffectCall.charge, EffectCall.stip]
+  rfl
 
 /-- **The regression, closed.** On Arc, a value-bearing CALL between non-zero parties, the
     sender not blocked, whose child fails: both blocklist slots are warm in the caller, and a
@@ -196,9 +228,11 @@ def arcFrameInit (slot : Evm.Address → Evm.U256) (enc : Option String → Evm.
     SLOAD at Berlin+ — is charged the warm price, 100. -/
 theorem arc_call_failure_keeps_blocklist_warm (slot : Evm.Address → Evm.U256)
     (enc : Option String → Evm.Bytes) (c : Ctx) (h : HState)
-    (hk : c.frameInit = some (arcFrameInit slot enc))
+    (zero7 : Bool) (allowed : Evm.Address → Bool)
+    (hk : c.frameInit = some (arcFrameInit slot enc zero7 allowed))
     (hkind : c.nat "kind" = 0) (hval : c.word "value" ≠ 0)
     (hs : c.addr "self" ≠ 0) (hd : c.addr "to" ≠ 0)
+    (hcf : ¬ (zero7 = true ∧ c.addr "to" = callFromAddress ∧ allowed (c.addr "self") = false))
     (hfb : h.state.getStorage nativeCoinControlAddress (slot (c.addr "self")) = 0)
     (hg : ¬ c.nat "avail" < c.nat "charge" + c.nat "fwd")
     (hfail : ∀ h' g, (c.child h' g).isErr ∨ (c.child h' g).isRev)
@@ -222,7 +256,12 @@ theorem arc_call_failure_keeps_blocklist_warm (slot : Evm.Address → Evm.U256)
       EffectCall.value h).1.slots = Evm.Frontier.Vm.Tx.insSlot (Evm.Frontier.Vm.Tx.insSlot h.slots
         (nativeCoinControlAddress, slot (c.addr "self"))) (nativeCoinControlAddress, slot (c.addr "to")) := by
     have hz : ¬ (c.addr "self" = 0#160 ∨ c.addr "to" = 0#160) := fun h' => h'.elim hs hd
-    simp [Ctx.frameInitRun, hk, hguard, arcFrameInit, arcRead, AExp.eval, hfb, hz]
+    simp only [Ctx.frameInitRun, hk, hguard, ite_true, arcFrameInit]
+    split
+    · rename_i hc
+      simp only [AExp.eval, Bool.and_eq_true, Bool.not_eq_true'] at hc
+      exact absurd ⟨hc.1.1, of_decide_eq_true hc.1.2, hc.2⟩ hcf
+    · simp [arcRead, AExp.eval, hfb, hz]
   have h1 : (nativeCoinControlAddress, slot (c.addr "self")) ∈ R.slots ∧
       (nativeCoinControlAddress, slot (c.addr "to")) ∈ R.slots := by
     rw [hsl, hfi]

@@ -272,27 +272,96 @@ def packGasValues (gasUsed smoothed nextFee : Nat) : Nat :=
   nextFee * 2 ^ 128 + smoothed * 2 ^ 64 + gasUsed
 example : packGasValues 5 7 9 = 9 * 2 ^ 128 + 7 * 2 ^ 64 + 5 := by decide
 
-/-! ## System calls (arc-node: revm's `run_system_call`)
+/-! ## SystemAccounting 0x1800…0002 as a precompile
 
-Arc's system calls — the EIP-2935 history write (executor.rs:377-378, alloy-evm
-`transact_blockhashes_contract_call`) and `ProtocolConfig.feeParams()` (executor.rs:229,
-protocol_config.rs:108-114) — go through `ArcEvm::transact_system_call` (evm.rs:1557-1597):
-before Zero7 revm's `system_call_with_caller` (evm.rs:1572-1574), from Zero7
-`ArcEvmHandler::run_system_call` after loading NativeCoinControl (evm.rs:1576-1589). Both
-are revm-handler 18.1.0 `run_system_call` (handler.rs:123-141): `execution` only — no
-validation, no `pre_execution` (so no warm-up of the caller, the coinbase or an access
-list), no `post_execution` (no refund, no reward). The first frame loads the target and its
-EIP-7702 delegate (execution.rs:20-35), which warms them; the value-0 transfer touches only
-the target (revm-context 16.0.1 journal/inner.rs:447-449, the caller is never loaded). The
-precompile addresses a tx's `pre_execution` warmed stay warm in the block's journal
-(inner.rs:160 clears only the coinbase and the access list), so a post-block call after a
-block with transactions sees them warm; the pre-block call runs on a fresh EVM and does not.
-GASPRICE is 0 (`TxEnv::new_system_tx_with_caller`, system_call.rs:56-68: no gas price). The
-EIP-2935 result is committed (alloy-evm `apply_blockhashes_contract_call`, `db.commit`)
-through revm's state: selfdestructed accounts destroyed, touched empty accounts cleared
-(EIP-161) — the end of tx (`Tx.endTx`). `feeParams()` is never committed
-(protocol_config.rs:99-133 reads the output only); it is a view call and writes nothing, so
-the replay, which keeps its world, agrees.
+The ring buffer is also a precompile any contract or tx can call (in the precompile set from
+genesis); the selector dispatch is the shared one (`NativeCoin.runUnknownSelector`).
+* `getGasValues(uint64 n)`: validated decode (+200 on failure), then a metered read of
+  slot(n mod 64) (2100 cold / 100 warm). No static, caller or delegate check. Output:
+  `abi(GasValues)`, three words gasUsed, gasUsedSmoothed, nextBaseFee.
+* `storeGasValues(uint64 n, GasValues)`: static (spend all), the decode (+200), the caller
+  must be SYSTEM_ADDRESS (+200, "Invalid caller") — a user's call always ends there — then the
+  delegatecall check and the write. The block's own write (post-block) does not go through
+  this dispatch.
+Source: arc-node 6e76402 crates/precompiles/src/system_accounting.rs:135-213. -/
+
+section SystemAccountingCalls
+open Evm.Arc.Spec.NativeCoin (Outcome step earlyRevert slotReadGas callStipend writeProbeGas writeGas)
+
+structure GetGasValuesView where
+  gas      : Nat
+  argsOk   : Bool      -- validated decode: 32 bytes, n < 2^64
+  slotCold : Bool
+  deriving Repr
+
+def runGetGasValues (v : GetGasValuesView) : Outcome :=
+  if !v.argsOk then earlyRevert (0, v.gas) "Execution reverted"
+  else match step (0, v.gas) (slotReadGas v.slotCold) with
+  | none => .oog
+  | some s => .success s.1 true
+
+structure StoreGasValuesView where
+  gas            : Nat
+  isStatic       : Bool
+  argsOk         : Bool  -- validated decode: 128 bytes, every field < 2^64
+  callerIsSystem : Bool  -- caller = SYSTEM_ADDRESS (0xff…fe)
+  isDelegate     : Bool
+  zero8          : Bool
+  slotCold       : Bool
+  sameAsPresent  : Bool
+  origIsPresent  : Bool
+  origZero       : Bool
+  deriving Repr
+
+def runStoreGasValues (v : StoreGasValuesView) : Outcome :=
+  let s0 : Nat × Nat := (0, v.gas)
+  if v.isStatic then .revert v.gas "State change during static call"
+  else if !v.argsOk then earlyRevert s0 "Execution reverted"
+  else if !v.callerIsSystem then earlyRevert s0 "Invalid caller"
+  else if v.isDelegate then
+    (if v.zero8 then earlyRevert s0 "Delegate call not allowed" else .revert 0 "Delegate call not allowed")
+  else if v.gas ≤ callStipend then .oog
+  else match step s0 (writeProbeGas v.slotCold) with
+  | none => .oog
+  | some s1 =>
+  match step s1 (writeGas v.sameAsPresent v.origIsPresent v.origZero) with
+  | none => .oog
+  | some s2 => .success s2.1 true
+
+/-- A contract reading a ring slot: cold 2100, warm 100; a short argument: +200. -/
+example : runGetGasValues { gas := 50000, argsOk := true, slotCold := true } = .success 2100 true := by decide
+example : runGetGasValues { gas := 50000, argsOk := true, slotCold := false } = .success 100 true := by decide
+example : runGetGasValues { gas := 50000, argsOk := false, slotCold := true }
+    = .revert 200 "Execution reverted" := by decide
+/-- A user calling `storeGasValues`: the caller gate, +200 (no read, no write). -/
+def userStore : StoreGasValuesView :=
+  { gas := 50000, isStatic := false, argsOk := true, callerIsSystem := false, isDelegate := false
+    zero8 := true, slotCold := true, sameAsPresent := false, origIsPresent := true, origZero := false }
+example : runStoreGasValues userStore = .revert 200 "Invalid caller" := by decide
+/-- The system caller's write of a new value into a used slot: 2100 + 2900. -/
+example : runStoreGasValues { userStore with callerIsSystem := true } = .success 5000 true := by decide
+/-- Static context spends everything, before the caller gate. -/
+example : runStoreGasValues { userStore with isStatic := true }
+    = .revert 50000 "State change during static call" := by decide
+
+end SystemAccountingCalls
+
+/-! ## System calls
+
+Arc's system calls — the EIP-2935 history write and `ProtocolConfig.feeParams()` — run the
+message only: no validation, no pre-execution (so no warm-up of the caller, the coinbase or an
+access list), no post-execution (no refund, no reward); from Zero7 with NativeCoinControl
+warm. The first frame loads the target and its EIP-7702 delegate, which warms them; the
+value-0 transfer touches only the target (the caller is never loaded). The precompile
+addresses a tx warmed stay warm for the rest of the block, so a post-block call after a block
+with transactions sees them warm; the pre-block call runs on a fresh EVM and does not.
+GASPRICE is 0 (the system tx has no gas price). The EIP-2935 result is committed:
+selfdestructed accounts destroyed, touched empty accounts cleared (EIP-161) — the end of tx
+(`Tx.endTx`). `feeParams()` is never committed; it is a view call and writes nothing, so the
+replay, which keeps its world, agrees.
+Source: arc-node 6e76402 crates/evm/src/executor.rs:229, :377-378, crates/evm/src/evm.rs:1557-1599,
+crates/execution-config/src/protocol_config.rs:99-133; revm-handler 18.1.0 handler.rs:123-141,
+execution.rs:20-35; revm-context 16.0.1 journal/inner.rs:160, :447-449; system_call.rs:56-68.
 
 This differs from EELS (`Evm.Frontier.Vm.System.eels`: nothing warm, GASPRICE the base fee,
 nothing destroyed or swept) in the warm target, NativeCoinControl, the post-block
@@ -311,7 +380,7 @@ def systemRule (k : Nat) (target : Evm.Address) (zero7 precompilesWarm : Bool) :
     Evm.Frontier.Vm.System.Rule :=
   { seed := systemSeed k target zero7 precompilesWarm, gasPrice := 0 }
 
-/-- Arc's world after a system call: the message's, then revm's commit (the accounts_to_delete
+/-- Arc's world after a system call: the message's, then the commit (the accounts_to_delete
     and the EIP-161 sweep). -/
 def systemEnd (k : Nat) (o : Evm.Frontier.Vm.Tx.Out) : Evm.Frontier.State :=
   Evm.Frontier.Vm.Tx.endTx k o.env.state o.env.selfDestructSet o.env.touched

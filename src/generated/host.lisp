@@ -90,11 +90,11 @@
                 (incf %gas (+ gas 1))
                 (setf %out 0))
               (progn
-                (multiple-value-bind (%verdict %vout) (and (plusp value) (chain-frame-init self new value :emit-log nil))
+                (multiple-value-bind (%verdict %vout %vgas) (and (plusp value) (chain-frame-init self new value :emit-log nil))
                   (if (eq %verdict :revert)
-                      (let ((v (list :revert 0 %vout)))
+                      (let ((v (list :revert (or %vgas 0) %vout)))
                         (setf *last-sub-outcome* :revert)
-                        (incf %gas base)
+                        (incf %gas (+ base (child-gas v)))
                         (setf %rd (child-output v))
                         (setf %out 0))
                       (progn
@@ -204,11 +204,11 @@
                     (progn
                       (incf %gas (+ charge fwd)))
                     (progn
-                      (multiple-value-bind (%verdict %vout) (and (and (= kind 0) (plusp value)) (chain-frame-init self to value :emit-log nil))
+                      (multiple-value-bind (%verdict %vout %vgas) (and (and (= kind 0) (plusp value)) (chain-frame-init self to value :emit-log nil))
                         (if (eq %verdict :revert)
-                            (let ((v (list :revert 0 %vout)))
+                            (let ((v (list :revert (or %vgas 0) %vout)))
                               (setf *last-sub-outcome* :revert)
-                              (incf %gas (max 0 (- charge stip)))
+                              (incf %gas (+ (max 0 (- charge stip)) (child-gas v)))
                               (setf %rd (child-output v))
                               (setf %out 0))
                             (progn

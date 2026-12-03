@@ -20,7 +20,7 @@ the pushed word and the return data:
 * the charge (`gas < base`: out of gas) and EIP-3860's cap (out of gas: one more gas than
   the frame holds);
 * (Arc's frame-init veto of a value-bearing CREATE, outside the theorem: before the frame
-  exists, as arc-node's `before_frame_init` runs ahead of revm's create frame — no nonce
+  exists (`Ctx.frameInit`, `FrameHookProof.create_failure_keeps_hook`) — no nonce
   bump, the base charged, the reason as return data; the warmth of its reads survives the
   child;)
 * the fail-fast — depth limit, balance below the value, nonce 2^64 − 1 — charging only the
@@ -117,7 +117,7 @@ def term : Stmt :=
   .iteG gas base (.seq (.charge base) (.ret .zero)) <|                   -- caller out of gas
   .ite (.var "oversize") (.seq (.charge (.add gas (.lit 1))) (.ret .zero)) <|
   .chainCallVeto (.pos value) self new value "v"                         -- Arc's veto
-    (.seq (.charge base) <| .seq (.retData "v") (.ret .zero)) <|
+    (.seq (.charge (.add base (.vetoGas "v"))) <| .seq (.retData "v") (.ret .zero)) <|
   .ite (.or (.var "deep") (.or (.wlt (.balance self) value) (.nonceMax self)))
     (.seq (.charge base) (.ret .zero)) <|                                -- fail-fast
   afterFailFast

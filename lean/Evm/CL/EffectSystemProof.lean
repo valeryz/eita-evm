@@ -19,9 +19,9 @@ success, and it rejects nothing.
 * `checked_refines` — `process_checked_system_transaction` (EIP-7002, EIP-7251): the term
   rejects a target without code, the wrapper refuses a failed call, and otherwise the world is
   the spec's: the replay refuses exactly the blocks EELS invalidates.
-* `system_refines_arc` — Arc's rule (`Evm.Arc.Spec.BlockSystem.systemRule`, arc-node's revm
-  `run_system_call`: the target, NativeCoinControl from Zero7 and, after a block's
-  transactions, the precompiles warm; GASPRICE 0), and the end revm's commit runs (the
+* `system_refines_arc` — Arc's rule (`Evm.Arc.Spec.BlockSystem.systemRule`: the target,
+  NativeCoinControl from Zero7 and, after a block's transactions, the precompiles warm;
+  GASPRICE 0), and the end `systemEnd` describes (the
   derived `spec-destroy-effect`, `spec-sweep-effect`): the wrapper's sequence leaves
   `systemEnd` (extensionally).
 
@@ -211,7 +211,7 @@ theorem system_refines_eels (k : Nat) (benv : Environment) (st : State) (tgt : E
 open Evm.CL.EffectSettle (SAgree WF)
 open Evm.Arc.Spec.BlockSystem (systemRule systemEnd)
 
-/-- **Arc** (arc-node: revm's `run_system_call`, then the commit): under Arc's rule, the
+/-- **Arc** (`systemRule`, then `systemEnd`): under Arc's rule, the
     wrapper's sequence — the term, `spec-destroy-effect`, `spec-sweep-effect` — leaves the
     world `systemEnd` describes (extensionally: existence, accounts, storage). -/
 theorem system_refines_arc (k : Nat) (benv : Environment) (st : State) (tgt : Evm.Address)
