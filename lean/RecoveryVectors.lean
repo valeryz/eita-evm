@@ -4,21 +4,21 @@
 
   One s-expression per line:
 
-    ((anchors…) (dumps…) resume (gc…))
+    ((anchors…) (dumps…) resume (gc…) restart)
 
   anchors are `(block t|nil)`, dumps `(block . :sealed|:torn|:corrupt)`, resume is a block
-  number, `:genesis` or `:refuse`, gc is `gcSet` (ascending). Blocks are drawn from a small
+  number, `:genesis` or `:refuse`, gc is `gcSet` (ascending), restart is `restartPoint`. Blocks are drawn from a small
   range so that duplicates, a block with both a plain and a corrupt dump, verified blocks
   without dumps and dumps without verdicts all occur. `tests/recovery-vectors.lisp`
   feeds each view to `src/state/recovery.lisp` and requires identical decisions.
 
   Layered files (`Evm.Persist.Layered`, Part D), one line each:
 
-    (:layered (anchors…) (files…) (points…) resume (gcfiles…))
+    (:layered (anchors…) (files…) (points…) resume (gcfiles…) restart)
 
   files are `((:base b) . status)` / `((:layer p n) . status)` / `((:frontier n) . status)`,
   points `(b comp…)`; resume
-  is `resumePoint` over `dumpsOf`, gcfiles is `gcFiles` (in file order).
+  is `resumePoint` over `dumpsOf`, gcfiles is `gcFiles` (in file order), restart `restartPoint`.
 
   Key-range merges (`Evm.Persist.Layered`, Part E: snapshot v2's `compose-range`), one line
   each:
@@ -141,7 +141,8 @@ def main : IO Unit := do
     let (ds, s4) := genDumps nd s3
     s := s4
     IO.println <| sexpList [sexpList (as.map showAnchor), sexpList (ds.map showDump),
-      showResume (resumePoint as ds), sexpList ((gcSet as ds).map toString)]
+      showResume (resumePoint as ds), sexpList ((gcSet as ds).map toString),
+      showResume (restartPoint as ds)]
   for _ in [0:20000] do
     let (na, s1) := draw s 7
     let (as, s2) := genAnchors na s1
@@ -152,7 +153,7 @@ def main : IO Unit := do
     s := s6
     IO.println <| sexpList [":layered", sexpList (as.map showAnchor), sexpList (fs.map showFile),
       sexpList (ps.map showPoint), showResume (resumePoint as (dumpsOf fs ps)),
-      sexpList ((gcFiles as fs ps).map showComp)]
+      sexpList ((gcFiles as fs ps).map showComp), showResume (restartPoint as (dumpsOf fs ps))]
   for _ in [0:20000] do
     let (n, s1) := draw s 5
     let (srcs, s2) := genSources n s1
