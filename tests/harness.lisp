@@ -75,6 +75,7 @@
     ("arc-pq" "arc-pq.lisp"
      :requires ,(lambda () (unless (eita.native:native-path "libeita_pq" :error nil)
                              "libeita_pq not built (make -C c)")))
+    ("arc-difftest" "arc-difftest.lisp")
     ("recovery-vectors" "recovery-vectors.lisp"
      :requires ,(lambda () (unless (lean-exe "recoveryVectors") "lake build recoveryVectors"))
      :argument ,(lambda () (lean-vectors "recoveryVectors")))

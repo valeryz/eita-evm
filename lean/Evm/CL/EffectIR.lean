@@ -118,6 +118,7 @@ inductive GExp where
   | var (x : String)            -- a gas-valued input
   | sub (a b : GExp)            -- truncated subtraction
   | childGas (r : String)       -- the gas the child run `r` handed back
+  | vetoGas (r : String)        -- the gas a chain's frame-init veto `r` spent (`chainCallVeto`)
   | childLen (r : String)       -- the length of its output
   | ofWord (w : WExp)           -- a word as a number (a balance, a value)
   | nonce (a : AExp)            -- view read: the account's nonce
@@ -331,11 +332,13 @@ inductive ChildRes where
   | ok (h : HState) (gas : Nat) (out : Evm.Bytes) (reverted : Bool)
   deriving Inhabited
 
-/-- A chain's frame-init hook (Arc: arc-node `before_frame_init`) on a value-bearing frame
-    from `s` to `d` with value `w`: from the CALLER's state, the caller's state after it (the
-    accounts and slots its reads warmed, anything it wrote) and its verdict — `some out`: the
-    frame is vetoed, a REVERT with output `out`; `none`: it proceeds. Ethereum has none. -/
-abbrev FrameInit := Evm.Address → Evm.Address → Evm.U256 → HState → HState × Option Evm.Bytes
+/-- A chain's frame-init hook (Arc: `FrameHook.arcFrameInit` — CallFrom's caller gate, then
+    `NativeCoin.runFrameInitCheck`) on a value-bearing frame from `s` to `d` with value `w`: from the
+    CALLER's state, the caller's state after it (the accounts and slots its reads warmed,
+    anything it wrote) and its verdict — `some (out, k)`: the frame is refused, a REVERT with
+    output `out` that spent `k` of the frame's gas (Arc: 0 for a blocklist or zero-address
+    refusal, 100 for a CallFrom refusal); `none`: it proceeds. Ethereum has none. -/
+abbrev FrameInit := Evm.Address → Evm.Address → Evm.U256 → HState → HState × Option (Evm.Bytes × Nat)
 
 /-- The callback's inputs: the fork, the named addresses, the let-bound values, the gas
     inputs, the saved journal points, the child runs' results, and `child` — what running
@@ -490,6 +493,7 @@ def GExp.eval (c : Ctx) (h : HState) : GExp → Nat
   | .var x             => c.nat x
   | .sub a b           => a.eval c h - b.eval c h
   | .childGas r        => (c.res r).gas
+  | .vetoGas r         => (c.res r).gas
   | .childLen r        => (c.res r).out.size
   | .ofWord w          => (w.eval c h).toNat
   | .nonce a           => (h.state.getAccount (a.eval c)).nonce
@@ -503,7 +507,7 @@ def GExp.eval (c : Ctx) (h : HState) : GExp → Nat
 /-- `chainCallVeto`'s probe: when there is a hook and `g` holds, the hook on (`s`, `d`, `w`)
     from `h`; otherwise `h` unchanged and no veto. -/
 def Ctx.frameInitRun (c : Ctx) (g : BExp) (s d : AExp) (w : WExp) (h : HState) :
-    HState × Option Evm.Bytes :=
+    HState × Option (Evm.Bytes × Nat) :=
   match c.frameInit with
   | some f => if g.eval c h then f (s.eval c) (d.eval c) (w.eval c h) h else (h, none)
   | none => (h, none)
@@ -611,7 +615,7 @@ def Stmt.run (c : Ctx) : Stmt → HState → HState
   | .chainCallVeto g s d w r veto rest, h =>
       match c.frameInitRun g s d w h with
       | (h', none) => rest.run c h'
-      | (h', some o) => veto.run { c with res := fun y => if y = r then .ok h' 0 o true else c.res y } h'
+      | (h', some (o, k)) => veto.run { c with res := fun y => if y = r then .ok h' k o true else c.res y } h'
   | .chainLog _ _ _, h => h
   | .wipeStorage a, h => { h with state := h.state.destroyStorage (a.eval c) }
   | .reject n, h => { h with rej := n }
@@ -745,6 +749,7 @@ def GExp.toCL : GExp → String
   | .var x             => x
   | .sub a b           => s!"(max 0 (- {a.toCL} {b.toCL}))"
   | .childGas r        => s!"(child-gas {r})"
+  | .vetoGas r         => s!"(child-gas {r})"
   | .childLen r        => s!"(length (child-output {r}))"
   | .ofWord w          => w.toCL
   | .nonce a           => s!"(nonce-of *current-world* {a.toCL})"
@@ -824,7 +829,7 @@ def Stmt.forms (ind : String) : Stmt → List String
   | .chainCall a g base stip snap rest =>
       [s!"(if (and *chain-precompile-p* (funcall *chain-precompile-p* {a.toCL}))\n{ind}    (multiple-value-bind (%ok %used %o) (chain-precompile-call! {a.toCL} kind self input-ptr input-len {g.toCL} static value {snap} {snap}-facts)\n{ind}      (incf %gas (max 0 (+ {base.toCL} %used (- {stip.toCL}))))\n{ind}      (setf %out (if %ok 1 0) %rd %o))\n{ind}    (progn\n{Stmt.body (ind ++ "      ") rest}))"]
   | .chainCallVeto gd s d w r veto rest =>
-      [s!"(multiple-value-bind (%verdict %vout) (and {gd.toCL} (chain-frame-init {s.toCL} {d.toCL} {w.toCL} :emit-log nil))\n{ind}  (if (eq %verdict :revert)\n{ind}      (let (({r} (list :revert 0 %vout)))\n{ind}        (setf *last-sub-outcome* :revert)\n{Stmt.body (ind ++ "        ") veto})\n{ind}      (progn\n{Stmt.body (ind ++ "        ") rest})))"]
+      [s!"(multiple-value-bind (%verdict %vout %vgas) (and {gd.toCL} (chain-frame-init {s.toCL} {d.toCL} {w.toCL} :emit-log nil))\n{ind}  (if (eq %verdict :revert)\n{ind}      (let (({r} (list :revert (or %vgas 0) %vout)))\n{ind}        (setf *last-sub-outcome* :revert)\n{Stmt.body (ind ++ "        ") veto})\n{ind}      (progn\n{Stmt.body (ind ++ "        ") rest})))"]
   | .chainLog s d w =>
       [s!"(when *chain-value-transfer-log-hook* (funcall *chain-value-transfer-log-hook* {s.toCL} {d.toCL} {w.toCL}))"]
   | .wipeStorage a => [s!"(storage-wipe-journaled! {a.toCL})"]

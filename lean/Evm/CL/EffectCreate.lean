@@ -117,7 +117,7 @@ def term : Stmt :=
   .iteG gas base (.seq (.charge base) (.ret .zero)) <|                   -- caller out of gas
   .ite (.var "oversize") (.seq (.charge (.add gas (.lit 1))) (.ret .zero)) <|
   .chainCallVeto (.pos value) self new value "v"                         -- Arc's veto
-    (.seq (.charge base) <| .seq (.retData "v") (.ret .zero)) <|
+    (.seq (.charge (.add base (.vetoGas "v"))) <| .seq (.retData "v") (.ret .zero)) <|
   .ite (.or (.var "deep") (.or (.wlt (.balance self) value) (.nonceMax self)))
     (.seq (.charge base) (.ret .zero)) <|                                -- fail-fast
   afterFailFast

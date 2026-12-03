@@ -97,11 +97,13 @@ def proceed : Stmt :=
     The veto runs in the caller's scope, BEFORE the save point: its unmetered reads (Arc's
     blocklist slots) warm the caller's access set, so a child that later reverts or halts
     does not take that warmth with it (arc-node `before_frame_init` runs ahead of revm's
-    frame checkpoint). -/
+    frame checkpoint). A refusal spends what the hook says of the frame's gas (Arc: 100 for a
+    CallFrom refused at the subcall registry, which also comes before the balance and depth
+    checks), the forwarded rest comes back. -/
 def afterPlan : Stmt :=
   .iteG (.var "avail") (.add charge fwd) (.charge (.add charge fwd)) <|
   .chainCallVeto (.and (.kindEq 0) (.pos value)) self to value "v"
-    (.seq (.charge (.sub charge stip)) <| .seq (.retData "v") (.ret .zero)) <|
+    (.seq (.charge (.add (.sub charge stip) (.vetoGas "v"))) <| .seq (.retData "v") (.ret .zero)) <|
   .save "snap" <|
   .ite (.or (.and (.var "vf") (.wlt (.balance self) value)) (.var "deep"))
     (.seq (.charge (.sub charge stip)) (.ret .zero))

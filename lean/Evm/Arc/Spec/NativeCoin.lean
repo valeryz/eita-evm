@@ -15,8 +15,8 @@
   `FiatTokenProxy` → `NativeFiatTokenV2_2`, whose balances ARE native balances:
   `_balanceOf` is the BALANCE opcode and `_transfer` CALLs
   0x1800…0000 `transfer(from, to, amount)` — a stateful precompile. Genesis
-  gives every 0x1800…00xx a one-byte placeholder code `0x01`; a stock EVM that
-  executes it (ADD on an empty stack) burns all forwarded gas and reverts — the
+  gives every 0x1800…00xx a one-byte placeholder code (`0x01` on testnet, `0xEF` on
+  mainnet); a stock EVM that executes it halts and burns all forwarded gas — the
   exact Eita↔Arc delta this module closes (blocks 56284998–56285001, every
   divergent tx routed through 0x1800…0000/0001).
 
@@ -369,12 +369,16 @@ then encode overhead `100 + 3·⌈len(out)/32⌉`. A child that HALTS (OOG etc.,
 REVERT) makes the precompile consume its whole gas limit and return `(false, "")`. -/
 
 def subcallDispatchCost : Nat := 100
+/-- The CallFrom subcall precompile's address.
+    Source: arc-node 6e76402 crates/precompiles/src/call_from.rs:47. -/
+def callFromAddress : Evm.Address := Evm.Address.ofNat 0x1800000000000000000000000000000000000003
 /-- ABI decode/encode overhead: base 100 + COPY (3) per 32-byte word (call_from.rs:57,67). -/
 def abiCopyGas (words : Nat) : Nat := 100 + 3 * words
 
 structure CallFromView where
   gas : Nat
   callerAllowed : Bool
+  valueBlocked : Bool     -- a value-bearing CALL whose frame check (`runFrameInitCheck`) refuses
   isCallScheme : Bool
   isStatic : Bool
   hasValue : Bool
@@ -394,6 +398,9 @@ def runCallFrom (v : CallFromView) : Outcome :=
     | some s => .revert s.1 msg
     | none   => .revert v.gas msg
   if !v.callerAllowed then dispatch "unauthorized caller"
+  -- only past the caller gate does the frame check (`runFrameInitCheck`) run: a value-bearing
+  -- CALL's blocklist reads, and their refusal at 0 gas (Source: arc-node 6e76402 evm.rs:678-685)
+  else if v.hasValue && v.valueBlocked then .revert 0 "Blocked address"
   else if !v.isCallScheme then dispatch "subcall precompiles only support CALL scheme"
   else if v.isStatic then .revert v.gas "subcall precompiles cannot be invoked in static context"
   else if v.hasValue then dispatch "subcall precompiles do not support value transfers"
@@ -419,7 +426,8 @@ def runCallFrom (v : CallFromView) : Outcome :=
   | some s5 => .success s5.1 true
 
 def typicalCallFrom : CallFromView :=
-  { gas := 100000, callerAllowed := true, isCallScheme := true, isStatic := false, hasValue := false
+  { gas := 100000, callerAllowed := true, valueBlocked := false, isCallScheme := true, isStatic := false
+    hasValue := false
     argsOk := true, dataWords := 3, spoofOk := true, targetCold := true, delegateCold := none
     childSpent := 20000, childHalted := false, outWords := 1 }
 example : runCallFrom typicalCallFrom = .success (109 + 2600 + 20000 + 103) true := by decide
@@ -428,6 +436,36 @@ example : runCallFrom { typicalCallFrom with callerAllowed := false }
 example : runCallFrom { typicalCallFrom with isStatic := true }
     = .revert 100000 "subcall precompiles cannot be invoked in static context" := by decide
 example : runCallFrom { typicalCallFrom with childHalted := true } = .success 100000 true := by decide
+
+/-- Which frames are a CallFrom: those whose TARGET is 0x1800…0003 at their start — a CALL or
+    STATICCALL, never CallFrom's own child. DELEGATECALL and CALLCODE (kinds 2 and 1) target the
+    caller itself, so they are not, and neither is the child: each runs 0x1800…0003's genesis
+    code, one byte that halts (`0xEF` on mainnet), with all its gas. Kinds: 0 CALL, 1 CALLCODE,
+    2 DELEGATECALL, 3 STATICCALL.
+    Source: arc-node 6e76402 crates/evm/src/evm.rs:652-689 (registry by target), :1064 (child). -/
+def callFromIntercepts (kind : Nat) (isCallFromChild : Bool) : Bool :=
+  (kind == 0 || kind == 3) && !isCallFromChild
+
+/-- The frame start of a CALL to CallFrom reads (and warms, in the caller's scope) the
+    blocklist slots only for an allowed caller with value: the caller gate comes before the
+    frame check. No balance or depth check is reached on any path.
+    Source: arc-node 6e76402 crates/evm/src/evm.rs:660-689. -/
+def callFromReadsBlocklist (v : CallFromView) : Bool := v.callerAllowed && v.hasValue
+
+example : callFromIntercepts 0 false = true := by decide
+example : callFromIntercepts 3 false = true := by decide
+example : callFromIntercepts 2 false = false := by decide
+example : callFromIntercepts 1 false = false := by decide
+example : callFromIntercepts 0 true = false := by decide
+/-- An unauthorized contract sending value: refused for 100 before any read (differential F02, F03). -/
+example : runCallFrom { typicalCallFrom with callerAllowed := false, hasValue := true, valueBlocked := true }
+    = .revert 100 "unauthorized caller" := by decide
+example : callFromReadsBlocklist { typicalCallFrom with callerAllowed := false, hasValue := true } = false := by decide
+/-- An allowed caller with value: the frame check first (0 gas when blocked), then the value refusal. -/
+example : runCallFrom { typicalCallFrom with hasValue := true, valueBlocked := true }
+    = .revert 0 "Blocked address" := by decide
+example : runCallFrom { typicalCallFrom with hasValue := true }
+    = .revert 100 "subcall precompiles do not support value transfers" := by decide
 
 def abiCopyGasExpr : Expr := .add (.lit 100) (.mul (.lit 3) (.var "words"))
 def subcallDispatchCostExpr : Expr := .lit subcallDispatchCost
@@ -565,6 +603,23 @@ def runFrameInitCheck (v : FrameInitView) : SelfdestructVerdict :=
   else if v.toDestructed then .revert (some "Cannot increase the balance of selfdestructed account")
   else .proceed (!v.selfTransfer)
 
+/-- Before Zero7 the destructed-target probe warms `to` in the caller's scope whenever both
+    blocklist reads pass, even when the frame then fails on balance or depth (differential B05,
+    pre-Zero7). From Zero7 nothing stays warm.
+    Source: arc-node 6e76402 crates/evm/src/evm.rs:552-568. -/
+def frameInitWarmsTarget (zero7 : Bool) (v : FrameInitView) : Bool :=
+  !zero7 && !(v.fromZero || v.toZero) && !v.fromBlocked && !v.toBlocked
+
+/-- A creating transaction refused by the frame check keeps its sender's nonce: the client
+    bumps a call's nonce before execution but a creation's only when its frame starts, which a
+    refused frame never does (differential B08). The tx effect bumps every nonce up front
+    (`Evm.CL.EffectTx.chargeS`), so the Arc hook un-bumps it. For a creation only a blocklist
+    hit can refuse (its new address is neither zero nor destructed); a call tx refused for a
+    blocklisted party is invalid and never in a block.
+    Source: arc-node 6e76402 crates/evm/src/evm.rs:590-610, crates/evm/src/handler.rs:153-178; revm-handler 18.1.0. -/
+def topCreateVetoKeepsNonce (create : Bool) (v : FrameInitView) : Bool :=
+  create && (match runFrameInitCheck v with | .revert _ => true | .proceed _ => false)
+
 def frameInitDestructed : FrameInitView :=
   { fromZero := false
     toZero := false
@@ -578,6 +633,12 @@ example : runFrameInitCheck { frameInitDestructed with toDestructed := false, se
     = .proceed false := by decide
 example : runFrameInitCheck { frameInitDestructed with toDestructed := false, toZero := true }
     = .revert (some "Zero address not allowed") := by decide
+
+example : topCreateVetoKeepsNonce true { frameInitDestructed with toDestructed := false, toBlocked := true } = true := by decide
+example : topCreateVetoKeepsNonce true { frameInitDestructed with toDestructed := false } = false := by decide
+example : frameInitWarmsTarget false { frameInitDestructed with toDestructed := false } = true := by decide
+example : frameInitWarmsTarget true { frameInitDestructed with toDestructed := false } = false := by decide
+example : frameInitWarmsTarget false { frameInitDestructed with toBlocked := true } = false := by decide
 
 example : runSelfdestructCheck
     { balancePos := true, targetZero := false, selfTarget := true, targetBlocked := false,

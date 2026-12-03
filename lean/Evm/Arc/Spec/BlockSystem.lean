@@ -272,6 +272,80 @@ def packGasValues (gasUsed smoothed nextFee : Nat) : Nat :=
   nextFee * 2 ^ 128 + smoothed * 2 ^ 64 + gasUsed
 example : packGasValues 5 7 9 = 9 * 2 ^ 128 + 7 * 2 ^ 64 + 5 := by decide
 
+/-! ## SystemAccounting 0x1800…0002 as a precompile
+
+The ring buffer is also a precompile any contract or tx can call (in the precompile set from
+genesis); the selector dispatch is the shared one (`NativeCoin.runUnknownSelector`).
+* `getGasValues(uint64 n)`: validated decode (+200 on failure), then a metered read of
+  slot(n mod 64) (2100 cold / 100 warm). No static, caller or delegate check. Output:
+  `abi(GasValues)`, three words gasUsed, gasUsedSmoothed, nextBaseFee.
+* `storeGasValues(uint64 n, GasValues)`: static (spend all), the decode (+200), the caller
+  must be SYSTEM_ADDRESS (+200, "Invalid caller") — a user's call always ends there — then the
+  delegatecall check and the write. The block's own write (post-block) does not go through
+  this dispatch.
+Source: arc-node 6e76402 crates/precompiles/src/system_accounting.rs:135-213. -/
+
+section SystemAccountingCalls
+open Evm.Arc.Spec.NativeCoin (Outcome step earlyRevert slotReadGas callStipend writeProbeGas writeGas)
+
+structure GetGasValuesView where
+  gas      : Nat
+  argsOk   : Bool      -- validated decode: 32 bytes, n < 2^64
+  slotCold : Bool
+  deriving Repr
+
+def runGetGasValues (v : GetGasValuesView) : Outcome :=
+  if !v.argsOk then earlyRevert (0, v.gas) "Execution reverted"
+  else match step (0, v.gas) (slotReadGas v.slotCold) with
+  | none => .oog
+  | some s => .success s.1 true
+
+structure StoreGasValuesView where
+  gas            : Nat
+  isStatic       : Bool
+  argsOk         : Bool  -- validated decode: 128 bytes, every field < 2^64
+  callerIsSystem : Bool  -- caller = SYSTEM_ADDRESS (0xff…fe)
+  isDelegate     : Bool
+  zero8          : Bool
+  slotCold       : Bool
+  sameAsPresent  : Bool
+  origIsPresent  : Bool
+  origZero       : Bool
+  deriving Repr
+
+def runStoreGasValues (v : StoreGasValuesView) : Outcome :=
+  let s0 : Nat × Nat := (0, v.gas)
+  if v.isStatic then .revert v.gas "State change during static call"
+  else if !v.argsOk then earlyRevert s0 "Execution reverted"
+  else if !v.callerIsSystem then earlyRevert s0 "Invalid caller"
+  else if v.isDelegate then
+    (if v.zero8 then earlyRevert s0 "Delegate call not allowed" else .revert 0 "Delegate call not allowed")
+  else if v.gas ≤ callStipend then .oog
+  else match step s0 (writeProbeGas v.slotCold) with
+  | none => .oog
+  | some s1 =>
+  match step s1 (writeGas v.sameAsPresent v.origIsPresent v.origZero) with
+  | none => .oog
+  | some s2 => .success s2.1 true
+
+/-- A contract reading a ring slot: cold 2100, warm 100; a short argument: +200. -/
+example : runGetGasValues { gas := 50000, argsOk := true, slotCold := true } = .success 2100 true := by decide
+example : runGetGasValues { gas := 50000, argsOk := true, slotCold := false } = .success 100 true := by decide
+example : runGetGasValues { gas := 50000, argsOk := false, slotCold := true }
+    = .revert 200 "Execution reverted" := by decide
+/-- A user calling `storeGasValues`: the caller gate, +200 (no read, no write). -/
+def userStore : StoreGasValuesView :=
+  { gas := 50000, isStatic := false, argsOk := true, callerIsSystem := false, isDelegate := false
+    zero8 := true, slotCold := true, sameAsPresent := false, origIsPresent := true, origZero := false }
+example : runStoreGasValues userStore = .revert 200 "Invalid caller" := by decide
+/-- The system caller's write of a new value into a used slot: 2100 + 2900. -/
+example : runStoreGasValues { userStore with callerIsSystem := true } = .success 5000 true := by decide
+/-- Static context spends everything, before the caller gate. -/
+example : runStoreGasValues { userStore with isStatic := true }
+    = .revert 50000 "State change during static call" := by decide
+
+end SystemAccountingCalls
+
 /-! ## System calls (arc-node: revm's `run_system_call`)
 
 Arc's system calls — the EIP-2935 history write (executor.rs:377-378, alloy-evm
