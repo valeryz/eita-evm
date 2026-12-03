@@ -94,9 +94,6 @@ inductive BExp where
   | childErr (r : String)       -- the child run `r` ended in an exceptional halt
   | childRev (r : String)       -- the child run `r` REVERTed
   | childEF (r : String)        -- the child's output starts with 0xEF (EIP-3541)
-  /-- A chain's veto of a value-bearing frame (Arc's `chain-frame-init`). Outside the
-      Ethereum spec: its meaning is `false` (no chain rule), the theorem is about that. -/
-  | chainVeto (s d : AExp) (w : WExp)
   | kindEq (n : Nat)            -- the callback's `kind` input is `n` (CALL 0, CALLCODE 1, DELEGATECALL 2, STATICCALL 3)
   | pre (a : AExp)              -- the fork's precompile table has an entry at `a` (`Ctx.pre`)
   | touchedHas (a : AExp)       -- `a` is in the tx's touched set
@@ -239,7 +236,7 @@ inductive Stmt where
       save point `snap` on failure; otherwise `rest`. Outside the Ethereum spec: its meaning
       is `rest` (no chain precompile). -/
   | chainCall (a : AExp) (g base stip : GExp) (snap : String) (rest : Stmt)
-  /-- A chain's frame-init veto of a value-bearing CALL (Arc's blocklist), probed when
+  /-- A chain's frame-init veto of a value-bearing CALL or CREATE (Arc's blocklist), probed when
       `guard`, before the fail-fast: on a veto `veto` runs with `r` the vetoed child (a
       REVERT with the chain's output). Outside the Ethereum spec: its meaning is `rest`. -/
   | chainCallVeto (guard : BExp) (s d : AExp) (w : WExp) (r : String) (veto rest : Stmt)
@@ -463,7 +460,6 @@ def BExp.eval (c : Ctx) (h : HState) : BExp → Bool
   | .childErr r  => (c.res r).isErr
   | .childRev r  => (c.res r).isRev
   | .childEF r   => decide (0 < (c.res r).out.size ∧ (c.res r).out.get! 0 = (0xEF : UInt8))
-  | .chainVeto _ _ _ => false
   | .kindEq n    => decide (c.nat "kind" = n)
   | .pre a       => (c.pre (a.eval c)).isSome
   | .touchedHas a => h.touched.contains (a.eval c)
@@ -692,7 +688,6 @@ def BExp.toCL : BExp → String
   | .childErr r  => s!"(eq (child-status {r}) :halt)"
   | .childRev r  => s!"(eq (child-status {r}) :revert)"
   | .childEF r   => s!"(child-output-ef-p {r})"
-  | .chainVeto s d w => s!"(eq :revert (chain-frame-init {s.toCL} {d.toCL} {w.toCL}))"
   | .kindEq n    => s!"(= kind {n})"
   | .pre a       => s!"(precompile-address-p {a.toCL})"
   | .touchedHas a => s!"(touched-p {a.toCL})"

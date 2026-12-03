@@ -90,95 +90,97 @@
                 (incf %gas (+ gas 1))
                 (setf %out 0))
               (progn
-                (if (or deep (or (< (balance-of *current-world* self) value) (= (nonce-of *current-world* self) 18446744073709551615)))
-                    (progn
-                      (incf %gas base)
-                      (setf %out 0))
-                    (progn
-                      (let ((cold (and (>= *fork-ord* 10) (access-addr! new))))
-                        (declare (ignorable cold))
-                        (let ((coll (or (plusp (length (code-of *current-world* new))) (plusp (nonce-of *current-world* new)))))
-                          (journal-nonce! (current-arena) self)
-                          (incf (nonce-of *current-world* self))
-                          (let ((snap (mem-ref (current-arena) :uint64 0)) (snap-facts (observe-mark)))
-                            (if coll
-                                (progn
-                                  (incf %gas (+ base (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*)))
-                                  (setf %out 0))
-                                (progn
-                                  (storage-wipe-journaled! new)
-                                  (journal-created! (current-arena) new)
-                                  (created-insert! new)
-                                  (when (>= *fork-ord* 4)
-                                    (journal-nonce! (current-arena) new)
-                                    (incf (nonce-of *current-world* new)))
-                                  (mark-account-present! (current-arena) new)
-                                  (if (and (plusp value) (eq :revert (chain-frame-init self new value)))
-                                      (progn
-                                        (revert-journal-to (current-arena) snap)
-                                        (observe-revert! snap-facts)
-                                        (incf %gas base)
-                                        (setf %out 0))
-                                      (progn
-                                        (when (plusp value)
-                                          (journal-balance! (current-arena) self)
-                                          (setf (balance-of *current-world* self) (u256 (- (balance-of *current-world* self) value)))
-                                          (journal-balance! (current-arena) new)
-                                          (incf (balance-of *current-world* new) value)
-                                          (observe-transfer! 2 (1+ *call-depth*) self new value))
-                                        (with-observed-frame (:kind kind :depth (1+ *call-depth*) :from self :to new :value value :selector -1 :input-len (length init-code) :gas (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*) :gas-used (- %gas base) :status (child-frame-status %child %out))
-                                          (let ((r (run-init-frame! self new value init-code (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*))))
-                                            (setf %child r)
-                                            (if (eq (child-status r) :halt)
-                                                (progn
-                                                  (revert-journal-to (current-arena) snap)
-                                                  (observe-revert! snap-facts)
-                                                  (incf %gas (+ base (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*)))
-                                                  (setf %out 0))
-                                                (progn
-                                                  (if (eq (child-status r) :revert)
-                                                      (progn
-                                                        (revert-journal-to (current-arena) snap)
-                                                        (observe-revert! snap-facts)
-                                                        (incf %gas (+ base (max 0 (- (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*) (child-gas r)))))
-                                                        (setf %rd (child-output r))
-                                                        (setf %out 0))
-                                                      (progn
-                                                        (if (and (>= *fork-ord* 11) (child-output-ef-p r))
-                                                            (progn
-                                                              (revert-journal-to (current-arena) snap)
-                                                              (observe-revert! snap-facts)
-                                                              (incf %gas (+ base (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*)))
-                                                              (setf %out 0))
-                                                            (progn
-                                                              (if (< (child-gas r) (spec-code-deposit-gas (length (child-output r))))
-                                                                  (progn
-                                                                    (if (>= *fork-ord* 1)
-                                                                        (progn
-                                                                          (revert-journal-to (current-arena) snap)
-                                                                          (observe-revert! snap-facts)
-                                                                          (incf %gas (+ base (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*)))
-                                                                          (setf %out 0))
-                                                                        (progn
-                                                                          (incf %gas (+ base (max 0 (- (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*) (child-gas r)))))
-                                                                          (setf %out new))))
-                                                                  (progn
-                                                                    (if (>= *fork-ord* 4)
-                                                                        (progn
-                                                                          (if (< 24576 (length (child-output r)))
-                                                                              (progn
-                                                                                (revert-journal-to (current-arena) snap)
-                                                                                (observe-revert! snap-facts)
-                                                                                (incf %gas (+ base (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*)))
-                                                                                (setf %out 0))
-                                                                              (progn
-                                                                                (setf (code-of *current-world* new) (child-output r))
-                                                                                (incf %gas (+ base (+ (max 0 (- (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*) (child-gas r))) (spec-code-deposit-gas (length (child-output r))))))
-                                                                                (setf %out new))))
-                                                                        (progn
-                                                                          (setf (code-of *current-world* new) (child-output r))
-                                                                          (incf %gas (+ base (+ (max 0 (- (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*) (child-gas r))) (spec-code-deposit-gas (length (child-output r))))))
-                                                                          (setf %out new))))))))))))))))))))))))))
+                (multiple-value-bind (%verdict %vout) (and (plusp value) (chain-frame-init self new value :emit-log nil))
+                  (if (eq %verdict :revert)
+                      (let ((v (list :revert 0 %vout)))
+                        (setf *last-sub-outcome* :revert)
+                        (incf %gas base)
+                        (setf %rd (child-output v))
+                        (setf %out 0))
+                      (progn
+                        (if (or deep (or (< (balance-of *current-world* self) value) (= (nonce-of *current-world* self) 18446744073709551615)))
+                            (progn
+                              (incf %gas base)
+                              (setf %out 0))
+                            (progn
+                              (let ((cold (and (>= *fork-ord* 10) (access-addr! new))))
+                                (declare (ignorable cold))
+                                (let ((coll (or (plusp (length (code-of *current-world* new))) (plusp (nonce-of *current-world* new)))))
+                                  (journal-nonce! (current-arena) self)
+                                  (incf (nonce-of *current-world* self))
+                                  (let ((snap (mem-ref (current-arena) :uint64 0)) (snap-facts (observe-mark)))
+                                    (if coll
+                                        (progn
+                                          (incf %gas (+ base (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*)))
+                                          (setf %out 0))
+                                        (progn
+                                          (storage-wipe-journaled! new)
+                                          (journal-created! (current-arena) new)
+                                          (created-insert! new)
+                                          (when (>= *fork-ord* 4)
+                                            (journal-nonce! (current-arena) new)
+                                            (incf (nonce-of *current-world* new)))
+                                          (mark-account-present! (current-arena) new)
+                                          (when (plusp value)
+                                            (when *chain-value-transfer-log-hook* (funcall *chain-value-transfer-log-hook* self new value))
+                                            (journal-balance! (current-arena) self)
+                                            (setf (balance-of *current-world* self) (u256 (- (balance-of *current-world* self) value)))
+                                            (journal-balance! (current-arena) new)
+                                            (incf (balance-of *current-world* new) value)
+                                            (observe-transfer! 2 (1+ *call-depth*) self new value))
+                                          (with-observed-frame (:kind kind :depth (1+ *call-depth*) :from self :to new :value value :selector -1 :input-len (length init-code) :gas (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*) :gas-used (- %gas base) :status (child-frame-status %child %out))
+                                            (let ((r (run-init-frame! self new value init-code (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*))))
+                                              (setf %child r)
+                                              (if (eq (child-status r) :halt)
+                                                  (progn
+                                                    (revert-journal-to (current-arena) snap)
+                                                    (observe-revert! snap-facts)
+                                                    (incf %gas (+ base (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*)))
+                                                    (setf %out 0))
+                                                  (progn
+                                                    (if (eq (child-status r) :revert)
+                                                        (progn
+                                                          (revert-journal-to (current-arena) snap)
+                                                          (observe-revert! snap-facts)
+                                                          (incf %gas (+ base (max 0 (- (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*) (child-gas r)))))
+                                                          (setf %rd (child-output r))
+                                                          (setf %out 0))
+                                                        (progn
+                                                          (if (and (>= *fork-ord* 11) (child-output-ef-p r))
+                                                              (progn
+                                                                (revert-journal-to (current-arena) snap)
+                                                                (observe-revert! snap-facts)
+                                                                (incf %gas (+ base (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*)))
+                                                                (setf %out 0))
+                                                              (progn
+                                                                (if (< (child-gas r) (spec-code-deposit-gas (length (child-output r))))
+                                                                    (progn
+                                                                      (if (>= *fork-ord* 1)
+                                                                          (progn
+                                                                            (revert-journal-to (current-arena) snap)
+                                                                            (observe-revert! snap-facts)
+                                                                            (incf %gas (+ base (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*)))
+                                                                            (setf %out 0))
+                                                                          (progn
+                                                                            (incf %gas (+ base (max 0 (- (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*) (child-gas r)))))
+                                                                            (setf %out new))))
+                                                                    (progn
+                                                                      (if (>= *fork-ord* 4)
+                                                                          (progn
+                                                                            (if (< 24576 (length (child-output r)))
+                                                                                (progn
+                                                                                  (revert-journal-to (current-arena) snap)
+                                                                                  (observe-revert! snap-facts)
+                                                                                  (incf %gas (+ base (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*)))
+                                                                                  (setf %out 0))
+                                                                                (progn
+                                                                                  (setf (code-of *current-world* new) (child-output r))
+                                                                                  (incf %gas (+ base (+ (max 0 (- (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*) (child-gas r))) (spec-code-deposit-gas (length (child-output r))))))
+                                                                                  (setf %out new))))
+                                                                          (progn
+                                                                            (setf (code-of *current-world* new) (child-output r))
+                                                                            (incf %gas (+ base (+ (max 0 (- (spec-retain-63-64 (max 0 (- gas base)) *fork-ord*) (child-gas r))) (spec-code-deposit-gas (length (child-output r))))))
+                                                                            (setf %out new)))))))))))))))))))))))))))
     (values %gas %out %rd)))
 
 ;; The CALL-family host effect (Evm.CL.EffectCall.term), proved equal to every fork's
@@ -202,15 +204,15 @@
                     (progn
                       (incf %gas (+ charge fwd)))
                     (progn
-                      (let ((snap (mem-ref (current-arena) :uint64 0)) (snap-facts (observe-mark)))
-                        (multiple-value-bind (%verdict %vout) (and (and (= kind 0) (plusp value)) (chain-frame-init self to value :emit-log nil))
-                          (if (eq %verdict :revert)
-                              (let ((v (list :revert 0 %vout)))
-                                (setf *last-sub-outcome* :revert)
-                                (incf %gas (max 0 (- charge stip)))
-                                (setf %rd (child-output v))
-                                (setf %out 0))
-                              (progn
+                      (multiple-value-bind (%verdict %vout) (and (and (= kind 0) (plusp value)) (chain-frame-init self to value :emit-log nil))
+                        (if (eq %verdict :revert)
+                            (let ((v (list :revert 0 %vout)))
+                              (setf *last-sub-outcome* :revert)
+                              (incf %gas (max 0 (- charge stip)))
+                              (setf %rd (child-output v))
+                              (setf %out 0))
+                            (progn
+                              (let ((snap (mem-ref (current-arena) :uint64 0)) (snap-facts (observe-mark)))
                                 (if (or (and vf (< (balance-of *current-world* self) value)) deep)
                                     (progn
                                       (incf %gas (max 0 (- charge stip)))

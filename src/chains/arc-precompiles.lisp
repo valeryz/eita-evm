@@ -709,6 +709,8 @@
   ;; Ordinary revert-scoped warming, like any journal sload: arc-node reads this slot
   ;; through `journal.sload` (evm.rs is_address_blocklisted), so a revert un-warms it.
   ;; Forcing it to survive reverts makes block 21 150 901 tx 20 undercharge by 2000.
+  ;; The scope is the CALLER's: the probe runs before the child's save point, so the
+  ;; child's own revert keeps it (Arc 34 446 946 tx 8 overcharged 2000 when it did not).
   (access-addr! +arc-native-coin-control+)
   (let ((slot (arc-blocklist-slot acct)))
     (access-slot! +arc-native-coin-control+ slot)

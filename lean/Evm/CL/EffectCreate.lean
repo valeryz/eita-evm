@@ -19,14 +19,17 @@ the pushed word and the return data:
 
 * the charge (`gas < base`: out of gas) and EIP-3860's cap (out of gas: one more gas than
   the frame holds);
+* (Arc's frame-init veto of a value-bearing CREATE, outside the theorem: before the frame
+  exists, as arc-node's `before_frame_init` runs ahead of revm's create frame — no nonce
+  bump, the base charged, the reason as return data; the warmth of its reads survives the
+  child;)
 * the fail-fast — depth limit, balance below the value, nonce 2^64 − 1 — charging only the
   base;
 * EIP-2929's warm-up of the new address (Berlin+), the collision rule (code, nonce —
   EIP-684; EIP-7610 is not applied), the creator's nonce bump; these survive everything below;
 * on collision, the forwarded gas is lost;
 * the child's world: any storage wiped (EELS `destroy_storage`), created mark (EIP-6780),
-  nonce 1 (EIP-161), existence, the value
-  (Arc's chain rule may veto here; not Ethereum, outside the theorem);
+  nonce 1 (EIP-161), existence, the value (Arc logs it);
 * the child run (`runChild`, the seam: the native interpreter on the init code with the
   forwarded gas — EIP-150's 63/64 — inside the observed call frame);
 * its end: an exceptional halt or a REVERT rolls the child back (a REVERT returns its gas
@@ -75,25 +78,23 @@ def finish : Stmt :=
     succeed
 
 /-- The value moves (a non-zero one): the creator's balance down, the new account's up, a
-    transfer fact (at the child's depth). -/
+    transfer fact (at the child's depth; Arc logs it). -/
 def transfer : Stmt :=
   .ite (.pos value)
-    (.seq (.setBalance self (.sub (.balance self) value)) <|
+    (.seq (.chainLog self new value) <|
+     .seq (.setBalance self (.sub (.balance self) value)) <|
      .seq (.credit new value) (.transferFact 2 self new value true)) .skip
 
 /-- The init frame, inside its observed call frame, and its end. -/
 def runInit : Stmt := .frameRow self new value fwd base <| .runChild self new value fwd "r" finish
 
 /-- No collision: the child's world (any storage wiped — EELS `destroy_storage` —, created
-    mark — EIP-6780 —, nonce 1 — EIP-161 —, existence, the value; Arc's chain rule may veto
-    here), then the init frame. -/
+    mark — EIP-6780 —, nonce 1 — EIP-161 —, existence, the value), then the init frame. -/
 def proceed : Stmt :=
   .seq (.wipeStorage new) <|
   .seq (.markCreated new) <|
   .seq (.ite (.forkGe 4) (.bumpNonce new) .skip) <|
   .seq (.markPresent new) <|
-  .ite (.and (.pos value) (.chainVeto self new value))
-    (.seq (.rollback "snap") (.seq (.charge base) (.ret .zero))) <|
   .seq transfer runInit
 
 /-- After the creator's nonce bump: everything from here may be rolled back to it. -/
@@ -115,6 +116,8 @@ def term : Stmt :=
   .seq (.fault self) <| .seq (.fault new) <|
   .iteG gas base (.seq (.charge base) (.ret .zero)) <|                   -- caller out of gas
   .ite (.var "oversize") (.seq (.charge (.add gas (.lit 1))) (.ret .zero)) <|
+  .chainCallVeto (.pos value) self new value "v"                         -- Arc's veto
+    (.seq (.charge base) <| .seq (.retData "v") (.ret .zero)) <|
   .ite (.or (.var "deep") (.or (.wlt (.balance self) value) (.nonceMax self)))
     (.seq (.charge base) (.ret .zero)) <|                                -- fail-fast
   afterFailFast

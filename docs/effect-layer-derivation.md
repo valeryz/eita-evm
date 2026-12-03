@@ -131,7 +131,6 @@ callback returns and its transfer facts. The storage primitives print as C (the 
 | `collides a` | `Create.collides` (nonce, code — EIP-684) | two view reads | — |
 | `wipeStorage a` | `state.destroyStorage a` | `(storage-wipe-journaled! a)` | = `destroyStorage` on the view (the cold tier by the WIPED bit, `cold-storage-wipe!`); RAM slots journaled per slot |
 | `nonceMax a`, `wlt a b`, `iteG`, `GExp.var/sub/formulaF` | as named (`sub` truncates) | `(= nonce 2^64-1)`, `<`, `(max 0 (- a b))`, `(name arg *fork-ord*)` | — |
-| `chainVeto s d w` | `false` (no chain rule: outside the Ethereum theorem) | `(eq :revert (chain-frame-init s d w))` | NIL on Ethereum (no hook installed) |
 | `letA x p a b s` | x := if p then a else b | `(let ((x (if p a b))) …)` | — |
 | `kindEq n`, `touchedHas a`, `AExp/WExp.lit n` | the `kind` input is n; a ∈ touched; a constant | `(= kind n)`, `(touched-p a)`, `n` | `*touched*` = the touched set |
 | `callPlan cold vf na d g a s` | `charge`/`fwd`/`stip` := `Call.plan (Rules.ofOrd fork) …` | `(call-gas-plan …)` → the `_eita_call_gas*` natives by fork | each native = its spec plan (`Evm.CL.ARM64.CallGasSem`); the requested gas is saturated at 2^64 − 1 by the native handler, which no plan's outcome can tell from the u256 (every pool is below 2^64) |
@@ -140,7 +139,7 @@ callback returns and its transfer facts. The storage primitives print as C (the 
 | `runCall g r body` | r := `c.child h g` (the theorem: `runSub` on `Call.child`) | `(run-call-frame! kind self to value input-ptr input-len code-addr g)` | = `runSub` on `Call.child`: the native interpreter on the code address's code (the delegate's under EIP-7702), caller/value/static by kind; empty code returns at once with all its gas (a property of the interpreter); journal absorbed |
 | `callRow …` | identity | `with-observed-frame` (kind, selector, input length, gas used = charged + stipend − charge) | observers only |
 | `chainCall a … rest` | `rest` (no chain precompile) | Arc's `*chain-precompile-hook*` via `chain-precompile-call!` (rolls back to the save point on failure) | outside the Ethereum theorem |
-| `chainCallVeto g s d w r veto rest` | `rest` | `(chain-frame-init s d w :emit-log nil)` before the fail-fast | outside the Ethereum theorem |
+| `chainCallVeto g s d w r veto rest` | `rest` | `(chain-frame-init s d w :emit-log nil)` before the save point and the fail-fast (CALL, CREATE): the warmth of its reads stays in the caller's scope | outside the Ethereum theorem |
 | `chainLog s d w` | identity | `*chain-value-transfer-log-hook*` (Arc's EIP-7708 log) | outside the Ethereum theorem |
 | `warmSys` | accessed ∪= `Ctx.sysSeed`, in order | `(warm-system-seed!)`: `access-addr!` over `*system-seed*` | `*system-seed*` = the chain rule's `System.Rule.seed` (EELS: empty; Arc: `BlockSystem.systemSeed`) |
 
@@ -407,7 +406,7 @@ and its gas left; afterwards it installs the return data, copies at most `retLen
 into memory, pushes the flag and charges the gas used. The wrapper `cb-call` reads the
 operands and resolves EIP-7702's designator (`deleg`, under `*prague-delegation*`).
 Everything else is the term, `spec-call-effect`: warm-ups (target, delegate), the plan, out
-of gas, the save point, (Arc's veto), the fail-fast, the child's world, inside its observed
+of gas, (Arc's veto), the save point, the fail-fast, the child's world, inside its observed
 call frame (Arc's chain precompile) the fork's precompile or the child frame, and its end.
 
 **Theorems** (`Evm.CL.EffectCallProof`):
