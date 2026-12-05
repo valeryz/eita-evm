@@ -182,12 +182,10 @@
 (defun write-ram-tables (l below-layers below-base &key full)
   "Write the RAM layer L: FULL, the base snap-N of a world that is all in RAM (genesis);
    else the layer layer-P-N over the stack BELOW-LAYERS (disk, newest first) on
-   BELOW-BASE, in BELOW-BASE's format (a version 2 base: hashed keys, `write-layer-2`).
-   Every address a layer mentions gets its fields (FieldsCover): from RAM when faulted,
-   else from the stack below. Codes the stack below already holds are not repeated.
-   Publishes it and returns the open snap."
+   BELOW-BASE (`write-ram-snap`). Every address a layer mentions gets its fields
+   (FieldsCover): from RAM when faulted, else from the stack below. Codes the stack below
+   already holds are not repeated. Publishes it and returns the open snap."
   (let* ((dir (snapshot-dir)) (n (ram-layer-block l)) (p (ram-layer-parent l)) (tb (ram-layer-accts l))
-         (v2 (and (not full) below-base (= 2 (eita.state.snapshot:snap-version below-base))))
          (tmp (if full (eita.state.snapshot:snap-tmp-path dir n) (eita.state.snapshot:layer-tmp-path dir p n)))
          (final (if full (eita.state.snapshot:snap-path dir n) (eita.state.snapshot:layer-path dir p n)))
          (recs '()) (codes (make-hash-table :test 'eql)))
@@ -211,29 +209,23 @@
                      (list (acct-nonce tb r) (acct-balance tb r) h (acct-flag-p tb r +acct-marked+)))
                    ;; storage touched, account never faulted: its fields as they are below
                    (multiple-value-bind (found nonce balance codehash flag)
-                       (eita.state.snapshot:view-account below-layers below-base a (and v2 (lambda () (key-hash a 20)))
+                       (eita.state.snapshot:view-account below-layers below-base a (lambda () (key-hash a 20))
                                                          (lambda (k) (key-hash k 32)))
                      (if found (list nonce balance codehash flag) (list 0 0 eita.state.snapshot:+empty-code-hash+ nil))))))
            (slots (r)
              (let ((kv '())) (acct-slots-map (lambda (k v) (push (cons k v) kv)) tb r) kv)))
-      (let ((provenance (format nil "eita ~:[layer ~D-~D~;base ~*~D~], code ~A" full p n (engine-code-version))))
-        (if v2
-            (write-layer-2 tmp n (ram-layer-root l) p tb recs #'fields #'slots codes provenance)
-            (let ((m (eita.state.snapshot:make-merge tmp *chain-id* n (ram-layer-root l) nil :parent (and (not full) p))))
-              (dolist (r (sort recs #'< :key (lambda (r) (acct-addr tb r))))
-                (eita.state.snapshot:merge-account m (acct-addr tb r) :fields (fields r)
-                                                     :slots (sort (slots r) #'< :key #'car)
-                                                     :wiped (acct-flag-p tb r +acct-wiped+)))
-              (eita.state.snapshot:merge-finish m (loop for h being the hash-keys of codes using (hash-value c) collect (cons h c))
-                                                :provenance provenance)))))
+      (write-ram-snap tmp n (ram-layer-root l) (and (not full) p) tb recs #'fields #'slots codes
+                      (format nil "eita ~:[layer ~D-~D~;base ~*~D~], code ~A" full p n (engine-code-version))))
     ;; the subscribers' state at N is durable before the layer at N is (I5 with layers)
     (when (ram-layer-ready l) (funcall (ram-layer-ready l)))
     (eita.state.snapshot:snap-publish dir n tmp :final final) ; @veil write-ram-tables/publish
     (eita.state.snapshot:snap-open final))) ; @veil write-ram-tables/open
 
-(defun write-layer-2 (tmp n root p tb recs fields slots codes provenance)
-  "The version 2 layer of the RAM table TB at TMP: the accounts RECS (ids) in keccak(addr)
-   order, each one's slots (SLOTS of the id: (slot . value), tombstones too) in
+(defun write-ram-snap (tmp n root p tb recs fields slots codes provenance)
+  "The snapshot of the RAM table TB at TMP: P NIL, a base (zero slots dropped, S1 deciding
+   which accounts it holds, an account's flag its emptiness); else the layer over block P
+   (tombstones kept, the flags the existence mark and the WIPED bit). The accounts RECS
+   (ids) in keccak(addr) order, each one's slots (SLOTS of the id: (slot . value)) in
    keccak(slot) order before its record; FIELDS of the id: (nonce balance codehash mark).
    Hashed here, on the writer's thread. The record carries the address (the world's)."
   (let ((w (eita.state.snapshot:make-writer tmp *chain-id* n root :parent p :expect (list (length recs) 0))))
@@ -241,15 +233,21 @@
                              recs)
                      #'< :key #'first))
       (destructuring-bind (hkey r) (rest e)
-        (dolist (kv (sort (mapcar (lambda (kv) (let ((h (key-hash (car kv) 32))) (list (eita.state.snapshot:octets->int h) h (cdr kv))))
-                                  (funcall slots r))
-                          #'< :key #'first))
-          (eita.state.snapshot:writer-slot w hkey (second kv) (third kv)))
-        (destructuring-bind (nonce balance codehash mark) (funcall fields r)
-          (eita.state.snapshot:writer-account w hkey (acct-addr tb r)
-                                              (logior (if mark eita.state.snapshot::+flag-exists-empty+ 0)
-                                                      (if (acct-flag-p tb r +acct-wiped+) eita.state.snapshot::+flag-wiped+ 0))
-                                              nonce balance codehash))))
+        (let ((kvs (sort (mapcar (lambda (kv) (let ((h (key-hash (car kv) 32))) (list (eita.state.snapshot:octets->int h) h (cdr kv))))
+                                 (if p (funcall slots r) (remove 0 (funcall slots r) :key #'cdr)))
+                         #'< :key #'first)))
+          (destructuring-bind (nonce balance codehash mark) (funcall fields r)
+            (when (or p (eita.state.snapshot:s1-included-p nonce balance codehash (and kvs t) mark))
+              (dolist (kv kvs) (eita.state.snapshot:writer-slot w hkey (second kv) (third kv)))
+              (eita.state.snapshot:writer-account
+               w hkey (acct-addr tb r)
+               (if p
+                   (logior (if mark eita.state.snapshot::+flag-exists-empty+ 0)
+                           (if (acct-flag-p tb r +acct-wiped+) eita.state.snapshot::+flag-wiped+ 0))
+                   (if (and (zerop nonce) (zerop balance) (= codehash eita.state.snapshot:+empty-code-hash+))
+                       eita.state.snapshot::+flag-exists-empty+
+                       0))
+               nonce balance codehash))))))
     (eita.state.snapshot:writer-finish w (loop for h being the hash-keys of codes using (hash-value c) collect (cons h c))
                                        :provenance provenance)))
 
@@ -614,7 +612,7 @@
       (let* ((path (eita.state.snapshot:component-path (snapshot-dir) c))
              (want (car (last c)))
              (s (handler-case
-                    (let* ((s (eita.state.snapshot:snap-open path :fence :background))
+                    (let* ((s (eita.state.snapshot:snap-open path))
                            (got (if trust
                                     (eita.state.snapshot:snap-content-hash (eita.state.snapshot:snap-manifest s))
                                     (eita.state.snapshot:snap-verify s))))

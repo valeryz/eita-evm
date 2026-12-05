@@ -13,8 +13,6 @@ import EitaVeil.Code
      `(with-mutex (*stack-lock*))` (LayerGcFixed: one atomic pin action);
    * every `(setf … *layers* …)` in snapshot-world.lisp directly follows
      `(sb-thread:barrier (:write))` (the lock-free readers' publication order);
-   * both `(setf (snap-…-fence s) …)` in `snap-open` directly follow the barrier, and
-     `snap-close` joins the fence thread before it unmaps (Compaction f_pub / close);
    * `close-retired!` closes only under `(not *writer-busy*)` and `(null *compactor*)`;
    * `write-layer!` sets `*writer-busy*` with `stack-below`, and clears it with the swap, each
      in one locked form;
@@ -48,7 +46,6 @@ def history : Array (String × String × Nat × String) := #[
   ("snapshot-world.lisp", "f1d29c6", 509, "(top (if keep"),
   ("snapshot-world.lisp", "f1d29c6", 510, "(when (and (null keep) (> (eita.state.snapshot:snap-block *base*) b))"),
   ("snapshot-world.lisp", "f1d29c6", 512, "(setf *layers* keep)"),
-  ("snapshot-world.lisp", "f1d29c6", 514, "(eita.state.snapshot:snap-close l)"),
   ("snapshot-world.lisp", "f1d29c6", 515, "(sb-ext:run-program \"rm\" (list \"-rf\""),
   ("driver.lisp", "f1d29c6", 224, "(defun rollback-chain!"),
   ("driver.lisp", "f1d29c6", 228, "(rollback-to! world fork)"),
@@ -90,7 +87,6 @@ def places (s : Src) (f : Form) : List String :=
 
 def orderings : IO (Array String) := do
   let sw ← Src.load root "src/state/snapshot-world.lisp"
-  let sn ← Src.load root "src/state/snapshot.lisp"
   let dr ← Src.load root "src/chains/driver.lisp"
   let mut errs : Array String := #[]
   let count (a : Array String) (v : String) := (a.filter (· == v)).size
@@ -109,22 +105,6 @@ def orderings : IO (Array String) := do
   for f in walkAll sw.forms do
     if sw.head f == some "setf" && (places sw f).contains "*layers*" && !sw.barrierBefore f then
       errs := errs.push s!"snapshot-world.lisp:{sw.lineOf f.start}: (setf … *layers* …) without (sb-thread:barrier (:write)) right before it (the replay thread reads *layers* without the lock)"
-  -- the fences: built, barrier, pointer; snap-close joins before it unmaps
-  match sn.findDefun "snap-open" with
-  | none => errs := errs.push "snapshot.lisp: no (defun snap-open"
-  | some so =>
-    let sets := (sn.within so "setf").filter fun f =>
-      (places sn f).any fun p => p.startsWith "(snap-" && (indexOf p "fence s)").isSome
-    unless sets.size == 2 do
-      errs := errs.push s!"snap-open: {sets.size} (setf (snap-…-fence s) …), Compaction models two"
-    for f in sets do
-      unless sn.barrierBefore f do
-        errs := errs.push s!"snapshot.lisp:{sn.lineOf f.start}: a fence published without (sb-thread:barrier (:write)) right before it (Compaction f_build before f_pub)"
-  match sn.findDefun "snap-close" with
-  | none => errs := errs.push "snapshot.lisp: no (defun snap-close"
-  | some sc =>
-    unless inOrder (sn.flat sc) ["sb-thread:join-thread", "(unmap"] do
-      errs := errs.push "snap-close must join the fence thread before it unmaps (Compaction: snap-close waits for f_pub)"
   -- close-retired!
   match sw.findDefun "close-retired!" with
   | none => errs := errs.push "snapshot-world.lisp: no (defun close-retired!"

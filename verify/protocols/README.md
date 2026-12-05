@@ -16,8 +16,8 @@ or a step marked `; @veil defun/step` on its line in the Lisp). Three kinds:
 | `LayerGcFixed` | fixed (current): GC never deletes a layer under its writer: `live-components` reads `*base*` and `*layers*` once under `*stack-lock*` | safe: inductive invariant, IC3 certificate (`ic3_safe`) |
 | `LayerGcOld` | old (0a9f2c0): with only the stack's snapshots pinned, GC deletes a frozen layer's directory under its writer ("rename: No such file") | violation; kernel-checked counterexample (`ic3_unsafe`) |
 | `LayerGcSwapped` | old (807f8f5 with its two reads swapped, hypothetical): two unlocked reads of `*layers*` are safe only in one order: `append` must read the RAM layers first | violation in 10 steps |
-| `Compaction` | fixed (current): the stack's protocol: freeze!, the writer, minor and major compaction and their swaps, the background root check, GC, `close-retired!`, `collect-written!`, `rollback-to!`, the resumed base's background fence; forks within `reorg-window` of the highest block run | safe: inductive invariant (11 clauses), every VC a kernel-checked lean-smt proof; 996,705 states model-checked |
-| `CompactionDeepReorg` | fixed (current): the same properties for forks at any depth, including below a compacted base whose root check is due or running (`rollback-to!` kills the check and discards the base) | safe: the same inductive invariant, kernel-checked lean-smt proofs; 1,252,665 states model-checked; the old violation's 14-step prefix is `sat` and now ends with the base discarded |
+| `Compaction` | fixed (current): the stack's protocol: freeze!, the writer, minor and major compaction and their swaps, the background root check, GC, `close-retired!`, `collect-written!`, `rollback-to!`; forks within `reorg-window` of the highest block run | safe: inductive invariant (10 clauses), every VC a kernel-checked lean-smt proof; 345,963 states model-checked |
+| `CompactionDeepReorg` | fixed (current): the same properties for forks at any depth, including below a compacted base whose root check is due or running (`rollback-to!` kills the check and discards the base) | safe: the same inductive invariant, kernel-checked lean-smt proofs; 431,283 states model-checked; the old violation's 14-step prefix is `sat` and now ends with the base discarded |
 | `CompactionDeepReorgOld` | old (f1d29c6): without that guard, `compaction-swap!` installs a base of the abandoned branch after a reorg below it | violation in 17 steps (model checker; `sat trace` by cvc5) |
 | `CompactionV2` | design (planned): snapshot v2's stack: the RAM reorg window, the settled RAM layer and its quarter-point disk layer, the writer, major compaction to a verified anchor with the root in its pass and an immediate swap, GC and `close-retired!` with the root worker's pins, rollback at any requested depth (refused below the floor) | safe: inductive invariant (7 clauses), every VC a kernel-checked lean-smt proof (1,020 theorems); 75,609 states model-checked; four mutants (the worker's pin ignored by `close-retired!` or by GC, the floor guard dropped, a window layer settled above the floor) each a violation |
 | `RootWorker` | design (planned): the per-block root worker: write-set ingest, a block's verdict keyed by (number, hash), `drop-above!` against `rollback-to!`, the undo window, the frontier checkpoint (freeze, publish, swap), the anchor line, GC of frontier directories | safe: inductive invariant (4 clauses), kernel-checked lean-smt proofs (602 theorems); 10,780 states model-checked; four mutants (no deletion of an abandoned frontier, a swap before N settles, queued write sets kept across a rollback, GC above the newest anchor) each a violation |
@@ -63,15 +63,16 @@ list it read, compaction-step!'s start and take, root-check spawn and collection
 compaction-swap!, prune-dumps! = live-components then run-gc, close-retired!, collect-written!,
 rollback-to! with its kill of a root check and discard of a pending base above T), the layer
 writer (take, write, publish, open, swap), the compactor (write-composed, publish, open), the
-`eita check-root` process (runs, exits), the resumed base's fence thread (build, publish).
+`eita check-root` process (runs, exits). A snap's fences are read from its files at open: no
+fence thread.
 Properties: the stack covers every block up to the newest freeze exactly once (against a
 ghost owner per block set by what each step means to do), nothing above it, only
 canonical-chain deltas, one base, every snap in it on disk and mapped; no snap-close of a
-component a thread may read (stack, a fault's list, the writer's BELOW, a compaction's inputs,
-a fence being built); GC/rollback never delete a stack component, a compaction's output, the
+component a thread may read (stack, a fault's list, the writer's BELOW, a compaction's
+inputs); GC/rollback never delete a stack component, a compaction's output, the
 compacted base waiting for its check, the writer's layer, or a dir a root check reads whose
-verdict will count; RAM tables never cut while reachable; a fence pointer only to a built
-fence; a compaction's run still in the stack at its swap; no writer/compactor rename/open
+verdict will count; RAM tables never cut while reachable; a compaction's run still in the
+stack at its swap; no writer/compactor rename/open
 failure.
 
 **The deep-reorg guard (CompactionDeepReorg vs CompactionDeepReorgOld).** Once
@@ -91,20 +92,18 @@ row, each within `reorg-window` of the block being run, can reach below M.
   the store (an ordering check); faults read the list once and load through it
   (address-dependent, ordered on ARM64). `*base*` changes only on the replay thread, so a
   fault's two reads (`view-* *layers* *base*`) see one stack.
-- The fence: built, then `(barrier (:write))`, then the pointer (`snap-open/publish`): the
-  model's f_build before f_pub; `snap-close` joins the fence thread before unmapping.
 - `*writer-busy*` is set in the same critical section that reads BELOW (`write-layer!/take`)
   and cleared in the one that swaps (`write-layer!/swap`); `close-retired!` and
   `writer-idle-p` read it without the lock. Seeing T is ordered by the lock (every retiring
   swap takes it after the writer's read). Seeing NIL then unmapping relies on the writer's
   loads from BELOW being done before its `*writer-busy* NIL` store is visible: ARM64 allows a
   later store to pass earlier loads, and only a lock acquire sits between them; in the code
-  the file syscalls of merge-finish and snap-publish (fsync, rename) separate them. Assumed,
+  the file syscalls of writer-finish and snap-publish (fsync, rename) separate them. Assumed,
   not modelled.
 - `*compactor*` is cleared only after `join-thread` (`compaction-step!/join`), which
   synchronizes; the compactor's result and error are read after it.
 - Replay-thread steps are atomic with respect to each other; with respect to the writer,
-  compactor and fence thread each touches shared state in one critical section (freeze!, the
+  compactor each touches shared state in one critical section (freeze!, the
   minor splice, compaction-swap!, live-components' read), or runs with them stopped
   (rollback-to!: writer drained, compactor joined). rollback-to! kills a check above T and
   discards a pending base above T before it publishes the kept stack and deletes the dropped
@@ -112,8 +111,7 @@ row, each within `reorg-window` of the block being run, can reach below M.
   because its verdict is dropped).
 - Abstractions: GC may delete any unpinned component (`gc-files` not modelled); `rm -rf` of
   one directory is one step; the minor-run size tiers, the pending-anchor fence and the anchor
-  queue are not modelled (they decide which runs and checks happen, not their safety); only the
-  initial base fences in the background (every resumed component takes the same path).
+  queue are not modelled (they decide which runs and checks happen, not their safety).
 
 ## Running
 
@@ -136,7 +134,7 @@ Cost on a 64 GB M-series Mac (one model at a time, peak RSS of the process tree)
 | CompactionV2 | 3.6 min | 6.5 GB | yes |
 | RootWorker | 1.0 min | 3.1 GB | yes |
 | LayerGcOld | 3.7 min | 6.6 GB | no (its `ic3_unsafe` certificate is the slow part) |
-| CompactionDeepReorg | — | > 32 GB | no: exceeds the default cap in its 1,252,665-state model check; run it with a higher `EITA_PROTOCOLS_MAX_GB` |
+| CompactionDeepReorg | — | > 32 GB | no: exceeds the default cap in its 431,283-state model check (37 GB); run it with a higher `EITA_PROTOCOLS_MAX_GB` |
 
 `lake build` here builds only the shared parts and the code check (`EitaVeil.Code`,
 `EitaVeil.LayerGc`, `EitaVeil.CompactionParts`); the script elaborates each model with `lake
@@ -163,8 +161,7 @@ skipped) and checks every `@code` citation of `EitaVeil/*.lean`:
 Then the orderings the proofs rest on (structural checks over the forms, `CheckCode.lean`):
 `live-components` reads `*layers*` and `*base*` exactly once, inside `(with-mutex
 (*stack-lock*))`; every `(setf … *layers* …)` in snapshot-world.lisp directly follows
-`(sb-thread:barrier (:write))`; so does every `(setf (snap-…-fence s) …)` in `snap-open`;
-`snap-close` joins the fence thread before it unmaps; `close-retired!` closes only under `(not
+`(sb-thread:barrier (:write))`; `close-retired!` closes only under `(not
 *writer-busy*)` and `(null *compactor*)`; `write-layer!` sets `*writer-busy*` in the critical
 section that reads `stack-below` and clears it in the one that swaps; `rollback-to!` drains the
 writer and joins the compactor before it publishes the shortened stack, and after its

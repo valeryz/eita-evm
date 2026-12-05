@@ -74,7 +74,7 @@ action w_take (l : layer) {        -- @code write-layer!/take *writer-busy*, sta
   require wpc l = WQueued
   wpc l := WWriting
 }
-action w_probe (l : layer) {       -- tmp written (merge-finish); @code snap-publish/probe (probe-file final)
+action w_probe (l : layer) {       -- tmp written (writer-finish); @code snap-publish/probe (probe-file final)
   require wpc l = WWriting
   if disk l then wpc l := WProbedYes else wpc l := WProbedNo
 }

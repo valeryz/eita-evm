@@ -1,19 +1,20 @@
-;;;; tests/snapshot-tiers.lisp — BlockchainTests over a snapshot-backed world, version 1 and
-;;;; version 2 (docs/layered-snapshots.md, "A stack over a version 2 base").
+;;;; tests/snapshot-tiers.lisp — BlockchainTests over a snapshot-backed world
+;;;; (docs/layered-snapshots.md, "A stack over a version 2 base").
 ;;;;
 ;;;; Each fixture runs three times on the driver's block pipeline (the fixture runner's
-;;;; `run-block-checked`): in RAM, then over a base snapshot of its pre-state in version 1,
-;;;; and in version 2: that same base converted (keys hashed, every address field zero, as
-;;;; an import from reth leaves them). Over a snapshot every block is a layer (the hot set
-;;;; frozen, written by the writer thread) and the block's root is the streaming root of the
-;;;; stack (state/root.lisp: base + layers); after the last block the layers are composed
-;;;; (minor compaction) and compacted into a base (major), both root-checked. Required: every
-;;;; block's root equal across the three tiers and to the header (for an expected failure,
-;;;; src/fixtures/expected-failures.txt, to RAM's only: these are the creations over storage),
-;;;; the post-state as the fixture says, and the observers' output (each tx's account and
-;;;; storage changes, transfers, logs and call frames: the fact log's inputs) identical
-;;;; between version 1 and version 2. Then the cost of hashed keys: a mainnet block (300+
-;;;; txs, tests/data/mainnet-24538111.json.gz) executed over each tier, best of five.
+;;;; `run-block-checked`): in RAM, then over a base snapshot of its pre-state
+;;;; (`genesis-base!`), and over that same base with every address field zero (as an import
+;;;; from reth leaves them: the replay learns an address at its first touch). Over a
+;;;; snapshot every block is a layer (the hot set frozen, written by the writer thread) and
+;;;; the block's root is the streaming root of the stack (state/root.lisp: base + layers);
+;;;; after the last block the layers are composed (minor compaction) and compacted into a
+;;;; base (major), both root-checked. Required: every block's root equal across the three
+;;;; tiers and to the header (for an expected failure, src/fixtures/expected-failures.txt, to
+;;;; RAM's only: these are the creations over storage), the post-state as the fixture says,
+;;;; and the observers' output (each tx's account and storage changes, transfers, logs and
+;;;; call frames: the fact log's inputs) identical between the two snapshot tiers. Then a
+;;;; mainnet block (300+ txs, tests/data/mainnet-24538111.json.gz) executed over each tier,
+;;;; best of five.
 ;;;;
 ;;;; Run: (eita.test:run-all :only '("snapshot-tiers")) (Istanbul and Cancun variants; about an hour
 ;;;; on an M-series Mac); one directory of them:
@@ -37,9 +38,6 @@
 (defvar *rows* '())
 (defvar *exec* 0 "Time in the blocks' execution (`run-block-checked`), internal units.")
 
-(defun hk (addr) (eita.core:keccak256-bytes (eita.state.snapshot:int->octets addr 20)))
-(defun hs (slot) (eita.core:keccak256-bytes (eita.state.snapshot:int->octets slot 32)))
-
 (defparameter *observer*
   (eita.evm::make-observer
    :name "snapshot-tiers"
@@ -55,20 +53,21 @@
                  (:transfer (push (list :transfer kind depth from to value) *rows*))
                  (:log (push (list :log index addr topics data) *rows*)))))))
 
-(defun convert-to-v2 (v1 tmp)
-  "The version 1 base V1 (open) rewritten as a version 2 base at TMP: keys hashed, records
-   in hashed order, every address field zero (unknown, as an import leaves it)."
-  (let ((slots (make-hash-table)) (accts '()))
-    (eita.state.snapshot:snap-map-storage v1 (lambda (a s v) (push (cons (hs s) v) (gethash a slots))))
-    (eita.state.snapshot:snap-map-accounts v1 (lambda (a n b c flag) (push (list (hk a) a n b c flag) accts)))
-    (let ((w (eita.state.snapshot:make-writer tmp 1 (eita.state.snapshot:snap-block v1) "0x00")))
-      (flet ((key (o) (eita.state.snapshot:octets->int o)))
-        (dolist (e (sort accts #'< :key (lambda (e) (key (first e)))))
-          (destructuring-bind (h a n b c flag) e
-            (dolist (kv (sort (gethash a slots) #'< :key (lambda (kv) (key (car kv)))))
-              (eita.state.snapshot:writer-slot w h (car kv) (cdr kv)))
-            (eita.state.snapshot:writer-account w h 0 (if flag 1 0) n b c))))
-      (eita.state.snapshot:writer-finish w (eita.state.snapshot::layer-codes (list v1))))))
+(defun zero-addresses (base tmp)
+  "The base BASE (open) rewritten at TMP with every account's address field zero (unknown,
+   as an import leaves it)."
+  (let ((w (eita.state.snapshot:make-writer tmp 1 (eita.state.snapshot:snap-block base) "0x00"))
+        (sap-be #'eita.state.snapshot:sap-be))
+    (eita.state.snapshot:compose-accounts-2
+     '() base nil nil
+     (lambda (sap off) (eita.state.snapshot:writer-record w :storage sap off))
+     (lambda (sap off nslots wiped)
+       (declare (ignore nslots wiped))
+       (let ((hkey (make-array 32 :element-type '(unsigned-byte 8))))
+         (dotimes (i 32) (setf (aref hkey i) (sb-sys:sap-ref-8 sap (+ off i))))
+         (eita.state.snapshot:writer-account w hkey 0 (funcall sap-be sap (+ off 52) 4) (funcall sap-be sap (+ off 56) 8)
+                                             (funcall sap-be sap (+ off 64) 32) (funcall sap-be sap (+ off 96) 32)))))
+    (eita.state.snapshot:writer-finish w (eita.state.snapshot::layer-codes (list base)))))
 
 (defun stack-root (base layers)
   "The streaming root of BASE (an open snap) under LAYERS (newest first), 0x-prefixed."
@@ -78,27 +77,28 @@
 
 (defun root-of (dir) (concatenate 'string "0x" (eita.state.root:snapshot-root dir :threads 2)))
 
-(defun run-tier (test version)
-  "TEST in RAM (VERSION NIL) or over a snapshot of its pre-state in VERSION (1 or 2).
+(defun run-tier (test tier)
+  "TEST in RAM (TIER NIL) or over a snapshot of its pre-state (TIER 1), with its addresses
+   zero (TIER 2).
    Returns (values verdict rows roots): VERDICT :pass, or (:fail why...) at the first
    block the driver's gates refuse or whose root is not the header's (an expected failure:
    not stopped by the root), or a post-state mismatch; ROWS, the observers' output; ROOTS,
    the state root after each block (a stack's: base + layers)."
-  (let* ((dir (format nil "~Av~D/" *dir* version))
+  (let* ((dir (format nil "~Atier~D/" *dir* tier))
          (world (eita.state:make-world))
          (xfail (eita.fixtures::expected-failure (getf test :name)))
          (*rows* '()) (roots '()))
     (sb-ext:run-program "rm" (list "-rf" *dir*) :search t)
     (ensure-directories-exist dir)
-    (sb-posix:setenv "EITA_STATE_DIR" (format nil "~Av1/" *dir*) 1)
+    (sb-posix:setenv "EITA_STATE_DIR" (format nil "~Atier1/" *dir*) 1)
     (eita.fixtures::set-fork! (getf test :network))
     (eita.state:populate-world world (getf test :pre))
-    (when version
+    (when tier
       (let ((eita.state::*current-world* world)) (eita.state:genesis-base! world 0 "0x00")))
-    (when (eql version 2)
+    (when (eql tier 2)
       (sb-posix:setenv "EITA_STATE_DIR" dir 1)
       (let ((tmp (eita.state.snapshot:snap-tmp-path dir 0)))
-        (convert-to-v2 eita.state::*base* tmp)
+        (zero-addresses eita.state::*base* tmp)
         (eita.state.snapshot:snap-publish dir 0 tmp)
         (eita.state.snapshot:snap-close eita.state::*base*)
         (eita.state::back-world! world (eita.state.snapshot:snap-open (eita.state.snapshot:snap-path dir 0)) '())))
@@ -115,7 +115,7 @@
                          (prog1 (eita.fixtures::run-block-checked world blk)
                            (incf *exec* (- (get-internal-real-time) t0))))))
               (when why (fail :block (blk-n blk) why)))
-            (let ((got (if version
+            (let ((got (if tier
                            (progn (eita.state::freeze! world (blk-n blk) (eita.input::blk-state-root blk))
                                   (eita.state::writer-drain!)
                                   (stack-root eita.state::*base* eita.state::*layers*))
@@ -133,7 +133,7 @@
               (when post (fail :post post))))
           ;; compaction: every layer composed into one (minor), and everything into a base
           ;; (major): both read as the stack did
-          (when (and version last (>= (length eita.state::*layers*) 2))
+          (when (and tier last (>= (length eita.state::*layers*) 2))
             (let* ((n (blk-n last)) (want (first roots)) (sd (eita.state::snapshot-dir))
                    (tmp (eita.state.snapshot:layer-tmp-path sd 0 n)) (fin (eita.state.snapshot:layer-path sd 0 n)))
               (eita.state.snapshot:write-composed tmp 1 n want eita.state::*layers* nil :parent 0)
@@ -198,7 +198,7 @@
                                 (unless (equalp r0 r1) (incf (getf counts :ram-rows-differ)) (push name differ)))
                                (t (incf (getf counts :bad))
                                   (when (<= (getf counts :bad) 10)
-                                    (format t "FAIL ~A (~A)~%  v1 ~A~%  v2 ~A~%  rows v1=v2 ~A, roots ram=v1 ~A v1=v2 ~A~%"
+                                    (format t "FAIL ~A (~A)~%  tier 1 ~A~%  tier 2 ~A~%  rows 1=2 ~A, roots ram=1 ~A 1=2 ~A~%"
                                             name (getf test :network) (short v1) (short v2)
                                             (equalp r1 r2) (equalp s0 s1) (equalp s1 s2)))))))))))))
     ;; the cost of hashed keys: a real mainnet block (300+ txs, its accounts and slots all
@@ -227,7 +227,7 @@
           (incf (getf counts :bad)) (format t "FAIL mainnet_24538111: observer rows differ between tiers~%")))
       (let ((ms (mapcar (lambda (x) (/ (* 1000.0 x) internal-time-units-per-second)) best))
             (n 200000) (a #xf39fd6e51aad88f6f4ce6ab8827279cfffb92266))
-        (format t "mainnet 24538111 (~D txs), execution best of 5: RAM ~,1F ms, v1 ~,1F ms, v2 ~,1F ms (v2/v1 ~,3F); faults over a stack (accounts slots): ~S~%"
+        (format t "mainnet 24538111 (~D txs), execution best of 5: RAM ~,1F ms, over a stack ~,1F ms, addresses zero ~,1F ms (~,3F); faults over a stack (accounts slots): ~S~%"
                 (length (eita.input::blk-txs (first (getf test :blocks)))) (first ms) (second ms) (third ms)
                 (/ (third ms) (max 1e-9 (second ms))) (second faults))
         (let ((t0 (get-internal-real-time)))
@@ -242,7 +242,7 @@
     (loop for v in *vars* for x in saved do (setf (symbol-value v) x))
     (if old-env (sb-posix:setenv "EITA_STATE_DIR" old-env 1) (sb-posix:unsetenv "EITA_STATE_DIR"))
     (sb-ext:run-program "rm" (list "-rf" *dir*) :search t))
-  (format t "snapshot tiers: ~S~%  time: RAM ~,1F s, v1 ~,1F s, v2 ~,1F s~%  observer rows differ from RAM in: ~{~A~^, ~}~%"
+  (format t "snapshot tiers: ~S~%  time: RAM ~,1F s, over a stack ~,1F s, addresses zero ~,1F s~%  observer rows differ from RAM in: ~{~A~^, ~}~%"
           counts (/ (first time) internal-time-units-per-second) (/ (second time) internal-time-units-per-second)
           (/ (third time) internal-time-units-per-second) (subseq differ 0 (min 30 (length differ))))
   (eita.test:finish :code (if (and (zerop (getf counts :bad)) (plusp (getf counts :pass))) 0 1)))

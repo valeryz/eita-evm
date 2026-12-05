@@ -303,7 +303,7 @@
     (ignore-errors (delete-file p)))
   ;; a snapshot or layer directory never renamed into place, or one moved aside, is one a
   ;; crash interrupted: never a resume point
-  (dolist (p (loop for pat in '(".tmp-snap-*/" ".old-snap-*/" ".tmp-layer-*/" ".old-layer-*/" ".root-*/")
+  (dolist (p (loop for pat in '(".tmp-snap-*/" ".old-snap-*/" ".tmp-layer-*/" ".old-layer-*/")
                    append (directory (merge-pathnames pat (state-dir)))))
     (format t "~&[anchor] removing interrupted ~A~%" (namestring p))
     (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring p))) :search t)))
