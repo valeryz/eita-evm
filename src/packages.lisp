@@ -130,7 +130,7 @@
            #:snap-dir #:snap-kind-p #:snap-layer-p #:snap-manifest #:snap-map-codes
            #:snap-n-accounts #:snap-n-codes #:snap-n-slots #:snap-open #:snap-p #:snap-parent
            #:snap-path #:snap-publish #:snap-run #:snap-sealed-p #:snap-slot-map
-           #:snap-tmp-path #:snap-verify #:view-account #:view-account-h #:view-code
+           #:snap-tmp-path #:snap-verify #:verify-fences #:view-account #:view-account-h #:view-code
            #:view-has-storage-p #:view-map-storage-h #:view-slot
            #:view-slot-h #:write-composed #:writer-account #:writer-finish #:writer-record
            #:writer-slot #:zero-bytes-p))

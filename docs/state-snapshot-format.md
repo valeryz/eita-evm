@@ -152,6 +152,11 @@ followed by its children's subtrees in bucket order:
   child-offset: the child's node, in bytes from the end of the header
 ```
 
+`a[]` holds record numbers, so a node whose records end at 2^32 or past it (only in a table
+of 2^32 records or more: Base's 8.5B slots) stores `a[]` as u64 and sets bit 31 of its `r`
+word. Below 2^32 nothing differs. The writer's pass sizes its top level from the estimate, and
+a table that outgrows a u32 estimate is an error, never a truncation.
+
 An empty table has a fence file with no nodes. Opening a snapshot reads its fences (a copy of
 the file into memory); nothing is built at open.
 
@@ -522,7 +527,10 @@ eita-reth-export --datadir DIR --chain-id N | eita import-reth --state STATE-DIR
   state root from the written records (`snapshot-root`: a stack trie over each 16th of the key
   space, every storage root first, no key hashing, no sort, two stack tries per thread). reth's
   trie tables and stored roots are never read.
-- **The root gate.** Only when that root equals header H's `stateRoot` does the manifest gain
+- **The root gate.** The root pass reads the records in order, not as lookups do, so it first
+  looks 4,096 records of each table up through its fence (`verify-fences`, in every `eita
+  check-root`): one found anywhere but at its own index is an error, and nothing is published.
+  Only when the root equals header H's `stateRoot` does the manifest gain
   `:root-checked t` and the directory become `snap-H/`. On a mismatch it stays in
   `.tmp-snap-H/`, which nothing reads, and the command exits 1.
 - **Replaying from it.** `eita replay --state STATE-DIR --resume H --from H+1 …` runs on the

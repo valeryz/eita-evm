@@ -572,9 +572,62 @@
           (snap-close s))))
     (sb-ext:run-program "rm" (list "-rf" dir) :search t)))
 
+(defun det-base (dir expect)
+  "A base of 3,000 accounts with keys spread by an odd multiplier (no RNG, no hashing), every
+   4th with 1-3 slots and the 8th with 3,000 (the storage fence gets kids): 4,500 slots, and
+   two codes. Returns its manifest."
+  (flet ((key (i) (int->octets (ldb (byte 256 0) (* (1+ i) #x9E3779B97F4A7C15F39CC0605CEDC8341082276BF3A27251F86C6A11D0C18E95)) 32)))
+    (let ((w (make-writer dir 1 1 "0x00" :expect expect)))
+      (dolist (e (sort (loop for i below 3000
+                             collect (cons (key i) (sort (loop for j below (cond ((= i 7) 3000) ((zerop (mod i 4)) (1+ (mod i 3))) (t 0))
+                                                               collect (key (+ 1000000 (* i 10000) j)))
+                                                         #'oct<)))
+                       #'oct< :key #'car)
+               (writer-finish w (list (cons 1 (int->octets #x010203 3)) (cons 2 (int->octets #x0405060708090a0b0c 9)))))
+        (dolist (sl (cdr e)) (writer-slot w (car e) sl 1))
+        (writer-account w (car e) 0 0 1 0 +ec+)))))
+
+(defun fences-wide ()
+  "Fences across *FENCE-U32-LIMIT*. Below it the bytes are those the u32-only code (3d71aba)
+   wrote: `det-base`'s content hash. With the limit lowered to 4,000 (the 3,000 accounts stay
+   below it, the 4,500 slots cross it): a writer whose estimate gave the slots u32 entries
+   refuses the 4,000th; written with the estimate exact, high or low (then built after the
+   pass), the storage fence is u64 at its top, reads back from storage.fnc equal to the one
+   `build-fence` builds, whose own file has the same bytes, finds every record, and leaves
+   accounts.fnc as it was. The root gate's `verify-fences` passes on it and refuses it, as
+   `snapshot-root` does, once its entries are truncated as a u32 store truncated them."
+  (let ((dir (format nil "~Awide/" *dir*)) (fnc (format nil "~Awide.fnc" *dir*)))
+    (flet ((fresh () (sb-ext:run-program "rm" (list "-rf" dir) :search t))
+           (refused (fn) (handler-case (progn (funcall fn) :passed) (error () :refused))))
+      (fresh)
+      (check :fences-below-limit (getf (det-base dir '(0 0)) :content-hash) "635932cd195b82f2")
+      (let ((*fence-u32-limit* 4000))
+        (fresh)
+        (check :fences-u32-overflow (refused (lambda () (det-base dir '(3000 3000)))) :refused)
+        (dolist (expect '((3000 4500) (12000 18000) (3000 4001)))
+          (fresh)
+          (let* ((files (getf (det-base dir expect) :files)) (s (snap-open dir)))
+            (check-fences (list :fences-wide expect) s)
+            (check (list :fences-wide expect :widths) (mapcar (lambda (f) (fence-wide-p (fence-a f))) (list (snap-acct-fence s) (snap-slot-fence s))) '(nil t))
+            (check (list :fences-wide expect :bytes) (write-fence-file fnc 8 (build-fence (snap-slot-map s) +slot-rec-2+ 64 4500) 1 1)
+                   (rest (assoc "storage.fnc" files :test #'string=)))
+            (check (list :fences-wide expect :acct-fnc) (third (assoc "accounts.fnc" files :test #'string=)) "4c947f12cabac47c")
+            (check (list :fences-wide expect :finds) (refused (lambda () (verify-fences s most-positive-fixnum))) :passed)
+            (snap-close s)))
+        (check :gate-good (refused (lambda () (eita.state.root:snapshot-root dir :threads 2))) :passed)
+        (let* ((s (snap-open dir)) (f (snap-slot-fence s)))
+          (map-into (fence-a f) (lambda (x) (mod x *fence-u32-limit*)) (fence-a f))
+          (write-fence-file (merge-pathnames "storage.fnc" dir) 8 f 1 1)
+          (snap-close s))
+        (let ((s (snap-open dir)))
+          (check :verify-fences-truncated (refused (lambda () (verify-fences s))) :refused)
+          (snap-close s))
+        (check :gate-truncated (refused (lambda () (eita.state.root:snapshot-root dir :threads 2))) :refused))
+      (fresh) (delete-file fnc))))
+
 (defun writer-refuses ()
   "The writer signals on keys out of order (S4), a slot without its account (S5) and a
-   zero slot in a base (S2), and accepts a zero slot in a layer."
+   zero slot in a base (S2) or a field too wide for its bytes, and accepts a zero slot in a layer."
   (let ((dir (format nil "~Awriter/" *dir*)) (k1 (int->octets 1 32)) (k2 (int->octets 2 32)))
     (flet ((refuses (tag fn &key parent)
              (sb-ext:run-program "rm" (list "-rf" dir) :search t)
@@ -589,6 +642,7 @@
       (refuses :slot-orphan (lambda (w) (writer-slot w k1 k1 1) (writer-account w k2 2 0 1 0 +ec+)))
       (refuses :slot-after-account (lambda (w) (writer-account w k1 1 0 1 0 +ec+) (writer-slot w k1 k1 1)))
       (refuses :base-zero-slot (lambda (w) (writer-slot w k1 k1 0) (writer-account w k1 1 0 1 0 +ec+)))
+      (refuses :nonce-width (lambda (w) (writer-account w k1 1 0 (ash 1 64) 0 +ec+)))   ; never truncated
       (refuses :layer-tombstone (lambda (w) (writer-slot w k1 k1 0) (writer-account w k1 1 0 0 0 +ec+)) :parent 0))
     (sb-ext:run-program "rm" (list "-rf" dir) :search t)))
 
@@ -611,6 +665,7 @@
         do (check (list :mutant-caught mutant) (plusp n) t))
   (format t "mutants caught (rounds): ~{~(~A~) ~D~^, ~}~%" *mutants-caught*)
   (fences-at-scale)
+  (fences-wide)
   (writer-refuses)
   (gc-spares-frozen-layer)
   (tip-freezes-stay-bounded)

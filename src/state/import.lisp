@@ -8,7 +8,8 @@
 ;;;; fences as they pass, into STATE-DIR/.tmp-snap-H/; every code is re-hashed. Then the
 ;;;; root gate, the honesty boundary of an import (docs/state-snapshot-format.md §10): the
 ;;;; state root is recomputed from the written records alone (`snapshot-root`, never reth's
-;;;; trie tables or stored roots) and compared with the stateRoot of header H. On a match the
+;;;; trie tables or stored roots) and compared with the stateRoot of header H, after 4,096
+;;;; records of each table are looked up through its fence (`verify-fences`). On a match the
 ;;;; manifest gains `:root-checked t` and the directory is published as snap-H/; on a
 ;;;; mismatch it stays in .tmp-snap-H/ (quarantined: a replay deletes it at startup) and the
 ;;;; command exits 1.
