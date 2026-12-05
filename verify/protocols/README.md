@@ -115,9 +115,9 @@ row, each within `reorg-window` of the block being run, can reach below M.
 
 ## Running
 
-Toolchain: core's (`lean-toolchain` links to `../../lean/lean-toolchain`). Veil is pinned in
-`lakefile.toml` and every dependency in `lake-manifest.json` by full commit SHA. Core's `lean/`
-package does not depend on this one.
+Toolchain: Lean v4.35.0, its own `lean-toolchain` (Veil has no v4.36 revision; core's `lean/`
+is on v4.36). Veil is pinned in `lakefile.toml` and every dependency in `lake-manifest.json` by
+full commit SHA. Core's `lean/` package does not depend on this one.
 
     scripts/verify-protocols.sh             # the code check, then all eight models, one at a time
     scripts/verify-protocols.sh --quick     # the code check and the six models under 10 GB

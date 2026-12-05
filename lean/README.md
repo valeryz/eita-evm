@@ -67,7 +67,7 @@ a design note (issue #6 of the original tracker)).
 ```
 lean/
 ├── lakefile.toml
-├── lean-toolchain                  # leanprover/lean4:v4.35.0
+├── lean-toolchain                  # leanprover/lean4:v4.36.0
 ├── Evm.lean                        # root re-exports
 └── Evm/
     ├── BaseTypes.lean              # U8/U64/U256, Address, Hash32, Bytes

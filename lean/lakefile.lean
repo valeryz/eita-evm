@@ -47,7 +47,7 @@ package evm where
   precompileModules := false
   moreLinkArgs := evmLinkArgs
 
-require "leanprover-community" / "mathlib" @ git "v4.35.0"
+require "leanprover-community" / "mathlib" @ git "v4.36.0"
 
 /-- Every module under `Evm/` is part of the default build, not only those reachable from
     `Evm.lean`: an orphaned module (nothing imports it) is still compiled, so it cannot rot

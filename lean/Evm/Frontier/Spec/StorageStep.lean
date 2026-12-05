@@ -113,7 +113,7 @@ theorem sstore_only_current_storage (evm evm' : Evm)
   -- getStorage on a different address is unchanged.
   show (evm.env.state.setStorage evm.message.currentTarget _ _).getStorage addr slot
        = evm.env.state.getStorage addr slot
-  rw [State.getStorage_setStorage, if_neg]
+  rw [State.getStorage_setStorage, ite_eq_right]
   intro he; exact hne (Prod.mk.inj he).1
 
 /-! ## Notes

@@ -274,7 +274,7 @@ level, the glue's operations (touch, put, remove, drop, get, has-table, copy) ar
 under the abstraction, the walk visits exactly the present (key, value) pairs in index order, and every abort
 condition is stated exactly. The printer indexes arrays only under a proved bound, so every array access in the
 emitted C is in bounds by proof. The proofs and the printer are `verify/velvet-slots/`, a Lake
-package of its own (Velvet, on core's toolchain; `lean/` gains no dependency) that compiles core's
+package of its own (Velvet, on its own Lean v4.35.0; `lean/` gains no dependency) that compiles core's
 `WorldSlotsModel.lean` in place; `scripts/verify-velvet-slots.sh` (in CI) builds every proof, checks the axioms,
 regenerates `c/world_slots_emit.c` and fails on any difference.
 

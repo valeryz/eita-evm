@@ -1,6 +1,6 @@
 #!/bin/bash
 # verify-protocols.sh — the Veil models of the state layer's concurrent protocols
-# (verify/protocols/, its own Lake package: Veil on core's toolchain) check, and describe the
+# (verify/protocols/, its own Lake package: Veil, on its own Lean v4.35.0) check, and describe the
 # code they cite:
 #   1. CheckCode.lean: every `@code` citation of a model names a defun, a `; @veil` marker or a
 #      historical line of the code, and the orderings the proofs rest on hold (seconds);
