@@ -10,15 +10,12 @@
 ;;;; Each file but the manifest starts with a 4096-byte header (format doc), so data is
 ;;;; page-aligned and the reader can mmap it. Everything big-endian; keys sort by memcmp.
 ;;;;
-;;;; Two key orders share the files' shape. Version 1 (raw: 96 B accounts keyed by addr,
-;;;; 88 B slots keyed by addr ‖ slot) is what a chain replayed from genesis runs on (a stack
-;;;; has its base's format; an import's is version 2): its writer is a MERGE, a
-;;;; sorted stream of changes laid over an older snapshot, copying unchanged records byte
-;;;; for byte, and its reader builds the files' FENCE (a radix index) when it opens them.
-;;;; Version 2 (hashed: 128 B accounts keyed by keccak(addr), 96 B slots keyed by
-;;;; keccak(addr) ‖ keccak(slot)) is the trie's own order, so every subtrie is one range of
-;;;; records; its writer takes records in key order and persists the fences it builds in
-;;;; the same pass (accounts.fnc, storage.fnc), which the reader loads instead of building.
+;;;; Records are keyed by hashed key (format version 2): 128 B accounts keyed by
+;;;; keccak(addr), 96 B slots keyed by keccak(addr) ‖ keccak(slot), the trie's own order, so
+;;;; every subtrie is one range of records. The writer takes records in key order and
+;;;; persists the fences it builds in the same pass (accounts.fnc, storage.fnc), which the
+;;;; reader loads. Version 1 (raw keys, a merge writer, fences built at open) is no longer
+;;;; read: `snap-open` refuses it.
 ;;;;
 ;;;; A LAYER (layer-P-N/, docs/layered-snapshots.md) is the same file set holding only
 ;;;; what blocks P+1..N changed, over a base snap-B/ and the layers below it: one account
@@ -34,8 +31,6 @@
 (in-package #:eita.state.snapshot)
 
 (defconstant +header+ 4096)
-(defconstant +acct-rec+ 96)            ; v1
-(defconstant +slot-rec+ 88)            ; v1
 (defconstant +acct-rec-2+ 128)         ; v2: hkey 32 · addr 20 · flags 4 · nonce 8 · balance 32 · codehash 32
 (defconstant +slot-rec-2+ 96)          ; v2: haddr 32 · hslot 32 · value 32
 (defconstant +flag-exists-empty+ 1)  ; base: empty and present; layer: the RAM existence mark
@@ -187,13 +182,13 @@
   (replace (out-buf o) v :start1 (out-pos o))
   (incf (out-pos o) (length v)))
 
-(defun out-close (o table count recsize stride chain-id block &optional (version 1))
+(defun out-close (o table count recsize stride chain-id block)
   "Flush, write the header, fsync. Returns (bytes fnv-hex)."
   (out-flush o)
   (let ((s (out-stream o))
         (hdr (make-array +header+ :element-type '(unsigned-byte 8) :initial-element 0)))
     (replace hdr (map 'vector #'char-code "EITASNAP"))
-    (put-be hdr 8 version 4) (put-be hdr 12 table 4) (put-be hdr 16 count 8) (put-be hdr 24 chain-id 8)
+    (put-be hdr 8 2 4) (put-be hdr 12 table 4) (put-be hdr 16 count 8) (put-be hdr 24 chain-id 8)
     (put-be hdr 32 block 8) (put-be hdr 40 recsize 4) (put-be hdr 44 stride 4)
     (file-position s 0)
     (write-sequence hdr s)
@@ -208,14 +203,14 @@
 
 ;;; A sequential scan of a mapped file leaves every page it passed resident in this
 ;;; process: clean file pages, which the kernel can reclaim, but which count toward RSS
-;;; until unmapped. The merge scans the whole base snapshot and resume verification
+;;; until unmapped. Major compaction scans the whole base snapshot and resume verification
 ;;; every file, so a 6.3 GB storage.dat showed as 6.3 GB more RSS (x86-64 Linux: 10.3 GB peak
 ;;; against 1.2 GB anonymous). Behind a scan, MADV_DONTNEED drops those pages from this
 ;;; process; the page cache keeps them, so a later touch refaults them without I/O.
 ;;; Darwin ignores MADV_DONTNEED on a file mapping (the pages stay in RSS); there
 ;;; msync(MS_INVALIDATE) drops a read-only mapping's clean pages instead (a no-op on Linux).
 ;;; Advice only: what is read never depends on it (a released page refaults the same bytes).
-;;; A version 2 file is read in hashed key order: a point lookup touches one record of
+;;; A snapshot file is read in hashed key order: a point lookup touches one record of
 ;;; 96-128 bytes on a page nothing else nearby will want. At rest its mappings are
 ;;; MADV_RANDOM, so a fault reads that page and not the kernel's read-ahead window (about
 ;;; 128 KB on Linux): without it the window's pages fill the page cache and push out the
@@ -294,12 +289,11 @@
     (ignore-errors (sb-posix:munmap (mapping-sap m) (mapping-len m)))))
 
 (defstruct (snap (:constructor %make-snap))
-  dir block manifest (version 1 :type fixnum)   ; 1 raw key order, 2 hashed
+  dir block manifest
   acct slot-map code-map code-idx
-  (acct-fence nil) (slot-fence nil)     ; the in-memory indexes of accounts.dat, storage.dat
+  (acct-fence nil) (slot-fence nil)     ; the indexes of accounts.dat, storage.dat (their .fnc files)
   (n-accounts 0 :type fixnum) (n-slots 0 :type fixnum) (n-codes 0 :type fixnum)
-  (bloom nil)                           ; a layer's address filter (built at open)
-  (fence-thread nil))                   ; the thread building the fences (`snap-open` :background)
+  (bloom nil))                          ; a layer's filter over its hashed keys (built at open)
 
 (defun read-manifest (dir)
   (with-open-file (in (merge-pathnames "MANIFEST.sexp" (as-dir dir)) :if-does-not-exist nil)
@@ -329,63 +323,34 @@
         (setf h (fnv64-buf h s 0 (length s)))))
     (format nil "~(~16,'0X~)" h)))
 
-(defun snap-open (dir &key (fence t))
-  "Map the snapshot at DIR. FENCE: build its in-memory indexes (`build-fence`, a pass over
-   the keys); without them a point lookup binary-searches the whole file (for a reader
-   that only scans). :BACKGROUND builds them on a thread of their own and publishes each
-   when done, lookups binary-searching until then: a resume runs at once instead of first
-   reading every key (Ethereum's base: 190 GB, a quarter of an hour). :SCAN builds them
-   releasing the pages behind the pass, for a reader that does not keep the files
-   resident (the root check: on a Zen 3 desktop an Ethereum check otherwise holds 42 GB of the
-   base's pages after its fences and pushes a concurrent replay's heap into swap). A snapshot from
-   before the fences also holds accounts.idx and storage.idx: listed in its manifest (so
-   verified and hashed as before), never read. A version 2 snapshot's fences are read
-   from its .fnc files (its writer built them): FENCE does not apply."
-  (let* ((dir (as-dir dir)) (m (snap-sealed-p dir)) (v2 (eql (getf m :version) 2)))
+(defun snap-open (dir)
+  "Map the snapshot at DIR and read its fences (accounts.fnc, storage.fnc: its writer built
+   them). A snapshot of format version 1 (raw key order) is refused."
+  (let* ((dir (as-dir dir)) (m (snap-sealed-p dir)))
     (unless m (error "snapshot ~A is not complete (no manifest, or a file of the wrong size)" dir))
+    (unless (eql (getf m :version) 2)
+      (error "snapshot ~A is format version ~A: only version 2 (hashed keys) is read" dir (getf m :version)))
     (flet ((mf (name) (map-file (merge-pathnames name dir))))
-      (let ((c (getf m :counts)))
-        (let ((s (%make-snap :dir dir :block (getf m :block) :manifest m :version (if v2 2 1)
-                             :acct (mf "accounts.dat") :slot-map (mf "storage.dat")
-                             :code-map (mf "code.dat") :code-idx (mf "code.idx")
-                             :acct-fence (and v2 (read-fence-file (merge-pathnames "accounts.fnc" dir)))
-                             :slot-fence (and v2 (read-fence-file (merge-pathnames "storage.fnc" dir)))
-                             :n-accounts (getf c :accounts) :n-slots (getf c :slots) :n-codes (getf c :codes))))
-          (flet ((fences () ; @veil snap-open/fences
-                   ;; each published whole: its contents before the pointer to it (the
-                   ;; replay's lookups read it without a lock; ARM64 orders their dependent loads)
-                   (let ((f (build-fence (snap-acct s) +acct-rec+ 20 (snap-n-accounts s) (eq fence :scan)))) ; @veil snap-open/build
-                     (sb-thread:barrier (:write))
-                     (setf (snap-acct-fence s) f)) ; @veil snap-open/publish
-                   (let ((f (build-fence (snap-slot-map s) +slot-rec+ 52 (snap-n-slots s) (eq fence :scan)))) ; @veil snap-open/build
-                     (sb-thread:barrier (:write))
-                     (setf (snap-slot-fence s) f)))) ; @veil snap-open/publish
-            (case (and (not v2) fence)
-              ((nil))
-              (:background ; @veil snap-open/background
-               (setf (snap-fence-thread s)
-                     (sb-thread:make-thread
-                      (lambda ()
-                        ;; a failed build leaves lookups on the binary search: slower, not wrong
-                        (handler-case (fences)
-                          (error (e) (format *error-output* "~&[snapshot] fence of ~A not built: ~A~%" dir e))))
-                      :name "snapshot fence")))
-              (t (fences))))
-          (when (snap-layer-p s)
-            (let ((b (build-bloom s))) (setf (snap-bloom s) b)))
-          (when v2 (mapc #'advise-random (list (snap-acct s) (snap-slot-map s) (snap-code-map s) (snap-code-idx s))))
-          s)))))
+      (let* ((c (getf m :counts))
+             (s (%make-snap :dir dir :block (getf m :block) :manifest m
+                            :acct (mf "accounts.dat") :slot-map (mf "storage.dat")
+                            :code-map (mf "code.dat") :code-idx (mf "code.idx")
+                            :acct-fence (read-fence-file (merge-pathnames "accounts.fnc" dir))
+                            :slot-fence (read-fence-file (merge-pathnames "storage.fnc" dir))
+                            :n-accounts (getf c :accounts) :n-slots (getf c :slots) :n-codes (getf c :codes))))
+        (when (snap-layer-p s)
+          (setf (snap-bloom s) (build-bloom s)))
+        (mapc #'advise-random (list (snap-acct s) (snap-slot-map s) (snap-code-map s) (snap-code-idx s)))
+        s))))
 
 (defun snap-kind-p (m kind)
-  "Is the manifest M of KIND (:base or :layer)? A manifest without :kind is a base (v1)."
+  "Is the manifest M of KIND (:base or :layer)? A manifest without :kind is a base."
   (eq (or (getf m :kind) :base) kind))
 (defun snap-layer-p (s) (snap-kind-p (snap-manifest s) :layer))
 (defun snap-parent (s) (getf (snap-manifest s) :parent))
 
 (defun snap-close (s)
   (when s
-    ;; a fence still being built reads the mappings
-    (when (snap-fence-thread s) (sb-thread:join-thread (snap-fence-thread s) :default nil)) ; @veil snap-close/join
     (dolist (m (list (snap-acct s) (snap-slot-map s) (snap-code-map s) (snap-code-idx s)))
       (unmap m))))
 
@@ -433,8 +398,7 @@
 ;;; record whose R bits there are >= p, so bucket p is [A[p], A[p+1]). A bucket of more
 ;;; than +fence-split+ records gets a node of its own, keyed by the bits after its
 ;;; records' common prefix: in storage.dat a big contract's slots (one address) are split
-;;; by the slot's bits. 4 bytes per 64..128 records (+fence-bucket+). A v1 snapshot's is
-;;; built at open (a pass over the keys, and one over each big bucket); a v2 writer builds
+;;; by the slot's bits. 4 bytes per 64..128 records (+fence-bucket+). The writer builds
 ;;; its top level as it emits records and its kids from the records it just wrote, and
 ;;; persists it (`write-fence-file`), so opening reads it (`read-fence-file`).
 
@@ -500,7 +464,7 @@
 
 (defun build-fence (m recsize klen count &optional release)
   "The fence of the COUNT records of the mapping M (NIL when there are none). RELEASE:
-   drop M's pages behind the pass (`snap-open` :scan)."
+   drop M's pages behind the pass."
   (when (>= count (ash 1 32)) (error "fence: ~D records (its indexes are 32-bit)" count))
   (and (plusp count)
        (progn (when release (advise-sequential m))
@@ -549,35 +513,6 @@
     (declare (type fixnum i))
     (and (< i count) (zerop (cmp-key key (mapping-sap m) (+ +header+ (* i recsize)) klen)) i)))
 
-(defun acct-index (s addr)
-  "Index of ADDR's account record in S, or NIL."
-  (find-record (snap-acct s) (snap-acct-fence s) (snap-n-accounts s) +acct-rec+ (int->octets addr 20) 20))
-
-(defun acct-fields (s i)
-  "(nonce balance codehash exists-empty) of account record I of S."
-  (let ((sap (mapping-sap (snap-acct s))) (off (+ +header+ (* i +acct-rec+))))
-    (list (sap-be sap (+ off 24) 8) (sap-be sap (+ off 32) 32) (sap-be sap (+ off 64) 32)
-          (logtest +flag-exists-empty+ (sap-be sap (+ off 20) 4)))))
-
-(defun snap-account (s addr)
-  "(values found nonce balance codehash exists-empty) for ADDR (an integer)."
-  (let ((i (acct-index s addr)))
-    (if i (values-list (cons t (acct-fields s i))) (values nil 0 0 +empty-code-hash+ nil))))
-
-(defun slot-key (addr slot)
-  (let ((k (make-array 52 :element-type '(unsigned-byte 8))))
-    (put-be k 0 addr 20) (put-be k 20 slot 32) k))
-
-(defun snap-slot (s addr slot)
-  "The value of ADDR's SLOT, 0 when absent."
-  (let ((i (find-record (snap-slot-map s) (snap-slot-fence s) (snap-n-slots s) +slot-rec+
-                        (slot-key addr slot) 52)))
-    (if i (sap-be (mapping-sap (snap-slot-map s)) (+ +header+ (* i +slot-rec+) 52) 32) 0)))
-
-(defun first-slot-of (s addr)
-  "Index of the first storage record of ADDR (or where it would be)."
-  (lower-bound (snap-slot-map s) (snap-slot-fence s) (snap-n-slots s) +slot-rec+ (slot-key addr 0) 52))
-
 (defun snap-code (s codehash)
   "The code (a fresh octet vector) whose keccak is CODEHASH, or NIL."
   (when (= codehash +empty-code-hash+) (return-from snap-code (make-array 0 :element-type '(unsigned-byte 8))))
@@ -588,35 +523,6 @@
              (len (sap-be csap (+ +header+ off 32) 4))
              (v (make-array len :element-type '(unsigned-byte 8))))
         (dotimes (i len v) (setf (aref v i) (sb-sys:sap-ref-8 csap (+ +header+ off 36 i))))))))
-
-(defun snap-map-accounts (s fn)
-  "FN (addr nonce balance codehash exists-empty) for every account, in addr order."
-  (let ((sap (mapping-sap (snap-acct s))))
-    (setf (mapping-released (snap-acct s)) 0)
-    (dotimes (i (snap-n-accounts s))
-      (let ((off (+ +header+ (* i +acct-rec+))))
-        (funcall fn (sap-be sap off 20) (sap-be sap (+ off 24) 8) (sap-be sap (+ off 32) 32)
-                 (sap-be sap (+ off 64) 32) (logtest +flag-exists-empty+ (sap-be sap (+ off 20) 4)))
-        (release-behind (snap-acct s) off)))
-    (release-all (snap-acct s))))
-
-(defun snap-map-storage (s fn)
-  "FN (addr slot value) for every slot, in (addr, slot) order."
-  (let ((sap (mapping-sap (snap-slot-map s))))
-    (setf (mapping-released (snap-slot-map s)) 0)
-    (dotimes (i (snap-n-slots s))
-      (let ((off (+ +header+ (* i +slot-rec+))))
-        (funcall fn (sap-be sap off 20) (sap-be sap (+ off 20) 32) (sap-be sap (+ off 52) 32))
-        (release-behind (snap-slot-map s) off)))
-    (release-all (snap-slot-map s))))
-
-(defun snap-map-account-storage (s addr fn)
-  "FN (slot value) for ADDR's slots, in slot order."
-  (let ((sap (mapping-sap (snap-slot-map s))) (key (int->octets addr 20)))
-    (loop for i from (first-slot-of s addr) below (snap-n-slots s)
-          for off = (+ +header+ (* i +slot-rec+))
-          while (zerop (cmp-key key sap off 20))
-          do (funcall fn (sap-be sap (+ off 20) 32) (sap-be sap (+ off 52) 32)))))
 
 (defun snap-map-codes (s fn)
   "FN (codehash offset length sap) for every code blob, in codehash order; the bytes are
@@ -634,8 +540,8 @@
 ;;;
 ;;; A stack is LAYERS (newest first) over BASE (a base snap, or NIL for the empty state).
 ;;; A layer is a layer snap, or a FOREIGN layer: the replay's frozen RAM layers, answered
-;;; through *FOREIGN-LAYER* (snapshot-world.lisp), so the walk below is the one reader
-;;; for both. Lean: `lookupAcct`, `lookupSlot`, `mat` (Evm.Persist.Layered).
+;;; through *FOREIGN-LAYER* (snapshot-world.lisp); the foreign layers are the newest, above
+;;; every snap. Lean: `lookupAcct`, `lookupSlot`, `mat` (Evm.Persist.Layered).
 
 (defvar *foreign-layer* nil
   "NIL, or a function (op layer &rest args) answering for a layer that is not a snap:
@@ -645,8 +551,8 @@
    (:map-slots l addr fn) -> wiped (FN (slot value) for every slot it holds)
    (:code l hash) -> octets or NIL")
 
-;;; Bloom filter over a layer's addresses, k = 3, about 16 bits per address: a lookup
-;;; for an address the layer does not mention (almost all of them) costs three bit tests.
+;;; Bloom filter over a layer's hashed keys, k = 3, about 16 bits per key: a lookup for
+;;; an account the layer does not mention (almost all of them) costs three bit tests.
 (defstruct (bloom (:constructor %make-bloom (bits mask)))
   (bits nil :type simple-bit-vector) (mask 0 :type fixnum))
 
@@ -670,86 +576,36 @@
           (when (zerop (sbit (bloom-bits bl) (logand (+ a (* i b)) (bloom-mask bl)))) (return nil))))))
 
 (defun build-bloom (s)
-  "The filter over S's account keys: addresses (v1), or their hashes (v2: uniform already;
-   `bloom-h` takes their low bits)."
+  "The filter over S's account keys (hashed: uniform already; `bloom-h` takes their low bits)."
   (let* ((n (snap-n-accounts s))
          (m (max 1024 (ash 1 (integer-length (* 16 n)))))
          (bl (%make-bloom (make-array m :element-type 'bit :initial-element 0) (1- m)))
          (sap (mapping-sap (snap-acct s))))
-    (multiple-value-bind (rec klen) (if (= (snap-version s) 2) (values +acct-rec-2+ 32) (values +acct-rec+ 20))
-      (dotimes (i n bl)
-        (bloom-add bl (sap-be sap (+ +header+ (* i rec)) klen))))))
+    (dotimes (i n bl)
+      (bloom-add bl (sap-be sap (+ +header+ (* i +acct-rec-2+)) 32)))))
 
-(defun layer-account (s addr)
-  "(values present nonce balance codehash mark wiped) for ADDR in the layer snap S."
-  (when (bloom-maybe-p (snap-bloom s) addr)
-    (let ((i (find-record (snap-acct s) (snap-acct-fence s) (snap-n-accounts s) +acct-rec+
-                          (int->octets addr 20) 20)))
-      (when i
-        (let* ((sap (mapping-sap (snap-acct s))) (off (+ +header+ (* i +acct-rec+)))
-               (flags (sap-be sap (+ off 20) 4)))
-          (values t (sap-be sap (+ off 24) 8) (sap-be sap (+ off 32) 32) (sap-be sap (+ off 64) 32)
-                  (logtest +flag-exists-empty+ flags) (logtest +flag-wiped+ flags)))))))
+;;; The stack's disk layers and base are keyed by hashed key; its RAM layers by address and
+;;; slot, as the world is. So the walk below asks the RAM layers by address and hands the
+;;; rest of the stack, from its first snap, to the hashed reader (`lookup-account-h`,
+;;; `view-slot-h`, `view-map-storage-h`). HKEY and HSLOT, keccak(ADDR) and keccak(SLOT) as 32
+;;; octets, are the caller's (this file computes no hashes): octets, or a function returning
+;;; them, called only when the walk reaches a snap.
 
-(defun layer-slot (s addr slot)
-  "(values present value wiped) for ADDR's SLOT in the layer snap S: PRESENT when the layer
-   sets it (VALUE may be 0), else WIPED when the layer removed ADDR's storage below it."
-  (if (not (bloom-maybe-p (snap-bloom s) addr))
-      (values nil 0 nil)
-      (let ((i (find-record (snap-slot-map s) (snap-slot-fence s) (snap-n-slots s) +slot-rec+
-                            (slot-key addr slot) 52)))
-        (if i
-            (values t (sap-be (mapping-sap (snap-slot-map s)) (+ +header+ (* i +slot-rec+) 52) 32) nil)
-            (values nil 0 (nth-value 5 (layer-account s addr)))))))
-
-(defun layer-map-slots (s addr fn)
-  "FN (slot value) for every slot record of ADDR in the layer snap S (zeros included).
-   Returns whether the layer wiped ADDR's storage below it."
-  (when (bloom-maybe-p (snap-bloom s) addr)
-    (snap-map-account-storage s addr fn)
-    (nth-value 5 (layer-account s addr))))
-
-(defun layer-op (op l &rest args)
-  (if (snap-p l)
-      (ecase op
-        ;; the protocol's sixth value is the account's CODE (a RAM layer has it); a disk
-        ;; layer's is NIL: `layer-account`'s sixth is its WIPED flag, which taken as code
-        ;; installed T as an account's code (trial at 11,090,602)
-        (:account (multiple-value-bind (present nonce balance codehash mark) (layer-account l (first args))
-                    (values present nonce balance codehash mark nil)))
-        (:slot (layer-slot l (first args) (second args)))
-        (:map-slots (layer-map-slots l (first args) (second args)))
-        (:code (snap-code l (first args))))
-      (apply *foreign-layer* op l args)))
-
-;;; A stack over a version 2 base (an import) has version 2 disk layers too, keyed by
-;;; hashed key; its RAM layers are keyed by address and slot, as the world is. So the walk
-;;; below asks the RAM layers by address and, at the first version 2 snap, hands the rest
-;;; of the stack to the hashed reader (`lookup-account-h`, `view-slot-h`,
-;;; `view-map-storage-h`). HKEY and HSLOT, keccak(ADDR) and keccak(SLOT) as 32 octets, are
-;;; the caller's (this file computes no hashes): octets, or a function returning them,
-;;; called only when the walk reaches a version 2 snap.
-
-(declaim (inline v2-snap-p))
-(defun v2-snap-p (s) (and (snap-p s) (= 2 (snap-version s))))
 (defun force-key (k) (if (functionp k) (funcall k) k))
+
+(defun foreign-op (op l &rest args) (apply *foreign-layer* op l args))
 
 (defun lookup-account (layers base addr &optional hkey)
   "Lean `lookupAcct`: (values present nonce balance codehash mark code) from the newest
    layer that mentions ADDR, else from BASE (whose mark is its exists-empty flag)."
-  (loop for tail on layers
-        for l = (car tail)
-        do (when (v2-snap-p l)
-             (return-from lookup-account
-               (multiple-value-bind (present nonce balance codehash mark) (lookup-account-h tail base (force-key hkey))
-                 (values present nonce balance codehash mark nil))))
-           (multiple-value-bind (present nonce balance codehash mark code) (layer-op :account l addr)
-             (when present (return-from lookup-account (values t nonce balance codehash mark code)))))
-  (cond ((null base) (values nil 0 0 +empty-code-hash+ nil))
-        ((v2-snap-p base)
-         (multiple-value-bind (present nonce balance codehash mark) (lookup-account-h '() base (force-key hkey))
-           (values present nonce balance codehash mark nil)))
-        (t (snap-account base addr))))
+  (let ((disk (member-if #'snap-p layers)))
+    (dolist (l (ldiff layers disk))
+      (multiple-value-bind (present nonce balance codehash mark code) (foreign-op :account l addr)
+        (when present (return-from lookup-account (values t nonce balance codehash mark code)))))
+    (if (or disk base)
+        (multiple-value-bind (present nonce balance codehash mark) (lookup-account-h disk base (force-key hkey))
+          (values present nonce balance codehash mark nil))
+        (values nil 0 0 +empty-code-hash+ nil))))
 
 (defun s1-included-p (nonce balance codehash has-storage mark)
   "The inclusion rule S1 (Lean `mat`): an account is in the state iff it is non-empty, has
@@ -758,9 +614,8 @@
 
 (defun view-account (layers base addr &optional hkey hslot-of)
   "Lean `view` at ADDR (the merged state, materialized): (values found nonce balance
-   codehash exists-empty code), the shape of `snap-account` (CODE: see `lookup-account`).
-   An address no layer mentions and
-   BASE lacks has no storage either (every layer carries the fields of the addresses
+   codehash exists-empty code) (CODE: see `lookup-account`). An address no layer mentions
+   and BASE lacks has no storage either (every layer carries the fields of the addresses
    whose storage it touches, and BASE is materialized), so it is absent. HKEY, HSLOT-OF:
    see `view-has-storage-p`."
   (multiple-value-bind (present nonce balance codehash mark code) (lookup-account layers base addr hkey)
@@ -773,61 +628,36 @@
 (defun view-slot (layers base addr slot &optional hkey hslot)
   "Lean `lookupSlot`: the newest layer that sets SLOT decides; one that wiped ADDR's
    storage answers 0; else BASE."
-  (loop for tail on layers
-        for l = (car tail)
-        do (when (v2-snap-p l)
-             (return-from view-slot (view-slot-h tail base (force-key hkey) (force-key hslot))))
-           (multiple-value-bind (present value wiped) (layer-op :slot l addr slot)
-             (cond (present (return-from view-slot value)) (wiped (return-from view-slot 0)))))
-  (cond ((null base) 0)
-        ((v2-snap-p base) (view-slot-h '() base (force-key hkey) (force-key hslot)))
-        (t (snap-slot base addr slot))))
+  (let ((disk (member-if #'snap-p layers)))
+    (dolist (l (ldiff layers disk))
+      (multiple-value-bind (present value wiped) (foreign-op :slot l addr slot)
+        (cond (present (return-from view-slot value)) (wiped (return-from view-slot 0)))))
+    (if (or disk base) (view-slot-h disk base (force-key hkey) (force-key hslot)) 0)))
 
 (defun view-code (layers base hash)
   "The code whose keccak is HASH from any layer or BASE (codes are content-addressed)."
-  (or (dolist (l layers) (let ((c (layer-op :code l hash))) (when c (return c))))
+  (or (dolist (l layers) (let ((c (if (snap-p l) (snap-code l hash) (foreign-op :code l hash)))) (when c (return c))))
       (and base (snap-code base hash))
       (and (= hash +empty-code-hash+) (make-array 0 :element-type '(unsigned-byte 8)))))
 
-(defun view-map-account-storage (layers base addr fn)
-  "FN (slot value) for every NONZERO slot of ADDR in the view, each slot once (a version 1
-   stack: raw slots)."
-  (let ((seen (make-hash-table)))
-    (flet ((visit (k v)
-             (unless (gethash k seen)
-               (setf (gethash k seen) t)
-               (unless (zerop v) (funcall fn k v)))))
-      (dolist (l layers)
-        (when (layer-op :map-slots l addr #'visit)
-          (return-from view-map-account-storage nil)))
-      (when base (snap-map-account-storage base addr #'visit)))))
-
 (defun view-has-storage-p (layers base addr &optional hkey hslot-of)
-  "Does ADDR hold a nonzero slot in the view? The slots of the layers above the first
-   version 2 snap (raw) override that snap's and the ones below (hashed): HSLOT-OF, a
-   function from a slot to keccak(slot) (32 octets), relates the two."
-  (let ((above (make-hash-table)))
+  "Does ADDR hold a nonzero slot in the view? The RAM layers' slots (raw) override the
+   snaps' (hashed): HSLOT-OF, a function from a slot to keccak(slot) (32 octets), relates
+   the two."
+  (let ((above (make-hash-table)) (disk (member-if #'snap-p layers)))
     (flet ((note (k v) (unless (nth-value 1 (gethash k above)) (setf (gethash k above) v)))
            (above-p () (loop for v being the hash-values of above thereis (plusp v))))
-      (flet ((below-h (tail b)
+      (dolist (l (ldiff layers disk))
+        (when (foreign-op :map-slots l addr #'note) (return-from view-has-storage-p (above-p))))
+      (or (above-p)
+          (and (or disk base)
                (let ((hidden (make-hash-table)))
                  (loop for k being the hash-keys of above
                        do (setf (gethash (octets->int (funcall hslot-of k)) hidden) t))
-                 (view-map-storage-h tail b (force-key hkey)
+                 (view-map-storage-h disk base (force-key hkey)
                                      (lambda (hs v) (declare (ignore v))
                                        (unless (gethash (octets->int hs) hidden) (return-from view-has-storage-p t))))
-                 nil)))
-        (loop for tail on layers
-              for l = (car tail)
-              do (when (v2-snap-p l) (return-from view-has-storage-p (or (above-p) (below-h tail base))))
-                 (when (layer-op :map-slots l addr #'note) (return-from view-has-storage-p (above-p))))
-        (or (above-p)
-            (cond ((null base) nil)
-                  ((v2-snap-p base) (below-h '() base))
-                  (t (snap-map-account-storage base addr (lambda (k v) (declare (ignore v))
-                                                          (unless (nth-value 1 (gethash k above))
-                                                            (return-from view-has-storage-p t))))
-                     nil)))))))
+                 nil))))))
 
 ;;; ---------------------------------------------------------------- layers: composing
 ;;;
@@ -835,58 +665,14 @@
 ;;; compaction (layers -> one layer), major compaction (base + layers -> a base) and the
 ;;; layered root check all go through `compose-range`.
 
-(defstruct (obuf (:constructor %make-obuf (sap cap)))
-  ;; records at +HEADER+ + i*88, so the buffer reads like a mapped storage.dat. Outside
-  ;; the Lisp heap: one account's slots can be gigabytes (20M+ slots), and a doubling
-  ;; in-heap vector needs that much CONTIGUOUS free heap, which a fragmented heap lacks
-  ;; (a 3 GB request can fail with 36 GB free). Freed by `obuf-free`.
-  (sap (sb-sys:int-sap 0) :type sb-sys:system-area-pointer)
-  (cap 0 :type fixnum)
-  (count 0 :type fixnum))
-
-(defun obuf-malloc (n)
-  (let ((p (sb-alien:alien-funcall
-            (sb-alien:extern-alien "realloc" (function sb-sys:system-area-pointer
-                                                       sb-sys:system-area-pointer sb-alien:unsigned-long))
-            (sb-sys:int-sap 0) n)))
-    (when (zerop (sb-sys:sap-int p)) (error "obuf: malloc of ~D bytes failed" n))
-    p))
-
-(defun make-obuf ()
-  (let ((cap (+ +header+ (* 1024 +slot-rec+)))) (%make-obuf (obuf-malloc cap) cap)))
-
-(defun obuf-free (o)
-  (unless (zerop (sb-sys:sap-int (obuf-sap o)))
-    (sb-alien:alien-funcall (sb-alien:extern-alien "free" (function sb-alien:void sb-sys:system-area-pointer))
-                            (obuf-sap o))
-    (setf (obuf-sap o) (sb-sys:int-sap 0) (obuf-cap o) 0 (obuf-count o) 0)))
-
-(defun obuf-room (o n)
-  (let ((need (+ +header+ (* +slot-rec+ (+ (obuf-count o) n)))))
-    (when (> need (obuf-cap o))
-      (let* ((cap (max need (* 2 (obuf-cap o))))
-             (p (sb-alien:alien-funcall
-                 (sb-alien:extern-alien "realloc" (function sb-sys:system-area-pointer
-                                                            sb-sys:system-area-pointer sb-alien:unsigned-long))
-                 (obuf-sap o) cap)))
-        (when (zerop (sb-sys:sap-int p)) (error "obuf: realloc to ~D bytes failed" cap))
-        (setf (obuf-sap o) p (obuf-cap o) cap)))))
-
 (defun zero-bytes-p (sap off n)
   (declare (type fixnum off n) (optimize (speed 3) (safety 0)))
   (dotimes (i n t) (unless (zerop (sb-sys:sap-ref-8 sap (+ off i))) (return nil))))
 
-(defun copy-record (out sap off)
-  (obuf-room out 1)
-  (let ((d (obuf-sap out)) (p (+ +header+ (* (obuf-count out) +slot-rec+))))
-    (declare (type fixnum p off))
-    (dotimes (i +slot-rec+) (setf (sb-sys:sap-ref-8 d (+ p i)) (sb-sys:sap-ref-8 sap (+ off i))))
-    (incf (obuf-count out))))
-
-;;; compose-range: the one merge. A RUN is the records [I, J) of a mapped file (or a buffer
-;;; laid out like one), RECSIZE bytes each, ascending by the KLEN-byte key at their start;
-;;; STOP: the run's source wiped the account whose slots the run holds, so the sources
-;;; after it are not read. Lean: `composeRuns` over (run, stop) pairs.
+;;; compose-range: the one merge. A RUN is the records [I, J) of a mapped file, RECSIZE
+;;; bytes each, ascending by the KLEN-byte key at their start; STOP: the run's source wiped
+;;; the account whose slots the run holds, so the sources after it are not read. Lean:
+;;; `composeRuns` over (run, stop) pairs.
 
 (defstruct (run (:constructor make-run (sap i j recsize klen &optional stop)))
   (sap (sb-sys:int-sap 0) :type sb-sys:system-area-pointer)
@@ -933,12 +719,9 @@
 
 (defun table-of (s table)
   "(values mapping fence count recsize klen) of S's TABLE, :accounts or :storage."
-  (let ((v2 (= (snap-version s) 2)))
-    (ecase table
-      (:accounts (values (snap-acct s) (snap-acct-fence s) (snap-n-accounts s)
-                         (if v2 +acct-rec-2+ +acct-rec+) (if v2 32 20)))
-      (:storage (values (snap-slot-map s) (snap-slot-fence s) (snap-n-slots s)
-                        (if v2 +slot-rec-2+ +slot-rec+) (if v2 64 52))))))
+  (ecase table
+    (:accounts (values (snap-acct s) (snap-acct-fence s) (snap-n-accounts s) +acct-rec-2+ 32))
+    (:storage (values (snap-slot-map s) (snap-slot-fence s) (snap-n-slots s) +slot-rec-2+ 64))))
 
 (defun snap-run (s table lo hi &optional stop)
   "The run of S's TABLE (:accounts or :storage) over the keys [LO, HI) (octet vectors of
@@ -953,35 +736,6 @@
                       (t count))
                 recsize klen stop))))
 
-(defun compose-address (layers base addr out &key final base-at)
-  "One address of a v1 stack: Lean `composeAll` (FINAL NIL) or `apply` over BASE (FINAL
-   true) at ADDR, on raw records, through `compose-range` over its slot range. LAYERS:
-   layer snaps, newest first; BASE: a base snap or NIL. Writes ADDR's slot records
-   (ascending; zeros kept unless FINAL) into the obuf OUT and returns (values fields wiped):
-   FIELDS (nonce balance codehash mark) from the newest layer that mentions ADDR, else
-   (FINAL) BASE's record, else NIL; WIPED: some layer removed the storage below it (BASE's
-   slots are then not read). BASE-AT (I SI SJ): BASE's account record I (NIL: none) and
-   slots SI..SJ-1 at ADDR, from a scan (the root check: no fence)."
-  (setf (obuf-count out) 0)
-  (multiple-value-bind (lo hi) (key-range addr 160 52)
-    (let ((runs '()) (fields nil) (wiped nil))
-      (dolist (l layers)
-        (multiple-value-bind (present nonce balance codehash mark w) (layer-account l addr)
-          (when present
-            (unless fields (setf fields (list nonce balance codehash mark)))
-            (push (snap-run l :storage lo hi w) runs)
-            (when w (setf wiped t) (return)))))
-      (when (and final base)
-        (destructuring-bind (&optional (i (and (not fields) (acct-index base addr))) si sj) base-at
-          (when (and i (not fields)) (setf fields (acct-fields base i)))
-          (unless wiped
-            (push (if base-at
-                      (make-run (mapping-sap (snap-slot-map base)) si sj +slot-rec+ 52)
-                      (snap-run base :storage lo hi))
-                  runs))))
-      (compose-range (nreverse runs) (lambda (sap off) (copy-record out sap off)) :drop-zero (and final 52))
-      (values fields wiped))))
-
 ;;; ---------------------------------------------------------------- compositions
 ;;;
 ;;; A resume point is a COMPOSITION: a base and the layers above it, oldest first, each
@@ -993,7 +747,7 @@
 
 (defun composition-string (comps)
   (if (and (= (length comps) 1) (eq (first (first comps)) :base))
-      (third (first comps))             ; a lone base keeps the v1 form: its hash
+      (third (first comps))             ; a lone base keeps the bare form: its hash
       (format nil "~{~A~^+~}"
               (mapcar (lambda (c)
                         (ecase (first c)
@@ -1033,169 +787,9 @@
         (list :layer (getf m :parent) (getf m :block) (getf m :content-hash))
         (list :base (getf m :block) (getf m :content-hash)))))
 
-;;; ---------------------------------------------------------------- the merge writer
-;;;
-;;; Usage: (make-merge tmpdir chain-id block root base) where BASE is an open snap or NIL;
-;;; then MERGE-ACCOUNT for every changed account in strictly ascending addr order; then
-;;; MERGE-FINISH with the new codes. Accounts and slots of BASE that are not mentioned are
-;;; copied raw. An account given to MERGE-ACCOUNT replaces BASE's record and storage:
-;;;   (merge-account m addr :fields F :slots SLOTS :wiped W)
-;;;     F      NIL — account fields unchanged (BASE's record, if any, is kept as is);
-;;;            or (nonce balance codehash in-world-accounts) — the RAM values
-;;;     SLOTS  ascending list of (slot . value) that override BASE (value 0 = deleted)
-;;;     W      true — BASE's slots of ADDR are all dead (storage wiped)
-;;;   (merge-account m addr :fields F :raw-slots (SAP OFF COUNT))
-;;;            ADDR's complete storage as COUNT sorted 88-byte records at SAP+OFF (the
-;;;            importer, and major compaction: `compose-address` :final); BASE's slots of
-;;;            ADDR are dropped
-;;; Inclusion (S1, the dump rule, `s1-included-p`): an account with fields is written iff
-;;; nonce>0, balance>0, code, any storage left after the merge, or in the existence set.
-;;;
-;;; A LAYER is written by the same writer with :PARENT P (no BASE): every record is kept as
-;;; given — slots set to 0 too (tombstones) — and every address gets an account record
-;;; carrying its fields (F is required: FieldsCover), the mark and the WIPED bit.
+;;; ---------------------------------------------------------------- code tables, manifest, publication
 
-(defstruct (smerge (:constructor %make-merge) (:conc-name merge-))
-  dir chain-id block root base parent
-  accts slots
-  (acct-i 0 :type fixnum) (slot-i 0 :type fixnum)
-  (n-acct 0 :type fixnum) (n-slot 0 :type fixnum)
-  (rec (make-array 96 :element-type '(unsigned-byte 8)) :type (simple-array (unsigned-byte 8) (*)))
-  (last-addr -1))
-
-(defun make-merge (dir chain-id block root base &key parent)
-  "PARENT: write a layer over the state at block PARENT (no BASE)."
-  (when (and parent base) (error "make-merge: a layer is written without a base"))
-  (ensure-directories-exist (merge-pathnames "x" (pathname dir)))
-  (%make-merge :dir (pathname dir) :chain-id chain-id :block block :root root :base base :parent parent
-               :accts (make-out (merge-pathnames "accounts.dat" (pathname dir)))
-               :slots (make-out (merge-pathnames "storage.dat" (pathname dir)))))
-
-(defun emit-acct-raw (m sap off)
-  (out-sap (merge-accts m) sap off +acct-rec+)
-  (incf (merge-n-acct m)))
-
-(defun emit-slot-raw (m sap off)
-  (out-sap (merge-slots m) sap off +slot-rec+)
-  (incf (merge-n-slot m)))
-
-(defun emit-slot (m addr slot value)
-  (let ((r (merge-rec m)))
-    (fill r 0)
-    (put-be r 0 addr 20) (put-be r 20 slot 32) (put-be r 52 value 32)
-    (out-room (merge-slots m) +slot-rec+)
-    (replace (out-buf (merge-slots m)) r :start1 (out-pos (merge-slots m)) :end2 +slot-rec+)
-    (incf (out-pos (merge-slots m)) +slot-rec+)
-    (incf (merge-n-slot m))))
-
-(defun emit-acct (m addr nonce balance codehash flags)
-  "FLAGS: T (exists-empty), NIL, or the flag word."
-  (let ((r (merge-rec m)))
-    (fill r 0)
-    (put-be r 0 addr 20) (put-be r 20 (case flags ((t) +flag-exists-empty+) ((nil) 0) (t flags)) 4)
-    (put-be r 24 nonce 8) (put-be r 32 balance 32) (put-be r 64 codehash 32)
-    (out-room (merge-accts m) +acct-rec+)
-    (replace (out-buf (merge-accts m)) r :start1 (out-pos (merge-accts m)))
-    (incf (out-pos (merge-accts m)) +acct-rec+)
-    (incf (merge-n-acct m))))
-
-(defun copy-base-upto (m key)
-  "Copy BASE's accounts and slots whose address (20 octets) sorts below KEY (NIL: all
-   of them) unchanged. Compares raw bytes: no record is decoded."
-  (let ((base (merge-base m)))
-    (when base
-      (let ((asap (mapping-sap (snap-acct base))) (ssap (mapping-sap (snap-slot-map base)))
-            (na (snap-n-accounts base)) (ns (snap-n-slots base)))
-        (loop for i = (merge-acct-i m)
-              while (and (< i na)
-                         (or (null key) (plusp (cmp-key key asap (+ +header+ (* i +acct-rec+)) 20))))
-              do (emit-acct-raw m asap (+ +header+ (* i +acct-rec+)))
-                 (incf (merge-acct-i m)))
-        (loop for i = (merge-slot-i m)
-              while (and (< i ns)
-                         (or (null key) (plusp (cmp-key key ssap (+ +header+ (* i +slot-rec+)) 20))))
-              do (emit-slot-raw m ssap (+ +header+ (* i +slot-rec+)))
-                 (incf (merge-slot-i m)))
-        (release-behind (snap-acct base) (+ +header+ (* (merge-acct-i m) +acct-rec+)))
-        (release-behind (snap-slot-map base) (+ +header+ (* (merge-slot-i m) +slot-rec+)))))))
-
-(defun base-at-key-p (base kind i key)
-  "BASE's KIND record I exists and its address is KEY."
-  (ecase kind
-    (:acct (and (< i (snap-n-accounts base))
-                (zerop (cmp-key key (mapping-sap (snap-acct base)) (+ +header+ (* i +acct-rec+)) 20))))
-    (:slot (and (< i (snap-n-slots base))
-                (zerop (cmp-key key (mapping-sap (snap-slot-map base)) (+ +header+ (* i +slot-rec+)) 20))))))
-
-(defun merge-account (m addr &key fields slots wiped raw-slots)
-  (unless (> addr (merge-last-addr m))
-    (error "merge-account: ~X after ~X — accounts must come in ascending order" addr (merge-last-addr m)))
-  (setf (merge-last-addr m) addr)
-  (cond ((merge-parent m) (merge-layer-account m addr fields slots wiped raw-slots))
-        (raw-slots (merge-account-raw m addr fields raw-slots))
-        (t (merge-account-1 m addr fields slots wiped))))
-
-(defun emit-fields (m addr fields has-storage)
-  "ADDR's record from FIELDS (nonce balance codehash mark) under S1."
-  (destructuring-bind (nonce balance codehash mark) fields
-    (when (s1-included-p nonce balance codehash has-storage mark)
-      (emit-acct m addr nonce balance codehash
-                 (and (zerop nonce) (zerop balance) (= codehash +empty-code-hash+))))))
-
-(defun merge-layer-account (m addr fields slots wiped raw-slots)
-  (unless fields (error "layer record for ~X without its fields (FieldsCover)" addr))
-  (if raw-slots
-      (destructuring-bind (sap off count) raw-slots
-        (dotimes (i count) (emit-slot-raw m sap (+ off (* i +slot-rec+)))))
-      (dolist (kv slots) (emit-slot m addr (car kv) (cdr kv))))
-  (destructuring-bind (nonce balance codehash mark) fields
-    (emit-acct m addr nonce balance codehash
-               (logior (if mark +flag-exists-empty+ 0) (if wiped +flag-wiped+ 0)))))
-
-(defun merge-account-raw (m addr fields raw-slots)
-  (let ((key (int->octets addr 20)) (base (merge-base m)))
-    (copy-base-upto m key)
-    (when base                          ; BASE's record and slots of ADDR are replaced
-      (when (base-at-key-p base :acct (merge-acct-i m) key) (incf (merge-acct-i m)))
-      (loop while (base-at-key-p base :slot (merge-slot-i m) key) do (incf (merge-slot-i m))))
-    (destructuring-bind (sap off count) raw-slots
-      (dotimes (i count) (emit-slot-raw m sap (+ off (* i +slot-rec+))))
-      (if fields
-          (emit-fields m addr fields (plusp count))
-          (when (plusp count) (emit-acct m addr 0 0 +empty-code-hash+ t))))))
-
-(defun merge-account-1 (m addr fields slots wiped)
-  (let ((key (int->octets addr 20)))
-  (copy-base-upto m key)
-  (let* ((base (merge-base m))
-         (base-acct (and base (base-at-key-p base :acct (merge-acct-i m) key) (merge-acct-i m)))
-         (n-before (merge-n-slot m)))
-    ;; storage: BASE's slots of ADDR (unless wiped) merged with SLOTS
-    (let ((ssap (and base (mapping-sap (snap-slot-map base)))) (rest slots))
-      (loop while (and base (base-at-key-p base :slot (merge-slot-i m) key))
-            do (let* ((off (+ +header+ (* (merge-slot-i m) +slot-rec+)))
-                      (bslot (sap-be ssap (+ off 20) 32)))
-                 ;; RAM slots below this base slot come first
-                 (loop while (and rest (< (car (first rest)) bslot))
-                       do (let ((kv (pop rest)))
-                            (unless (zerop (cdr kv)) (emit-slot m addr (car kv) (cdr kv)))))
-                 (cond ((and rest (= (car (first rest)) bslot))
-                        (let ((kv (pop rest)))
-                          (unless (zerop (cdr kv)) (emit-slot m addr (car kv) (cdr kv)))))
-                       (wiped)
-                       (t (emit-slot-raw m ssap off)))
-                 (incf (merge-slot-i m))))
-      (dolist (kv rest)
-        (unless (zerop (cdr kv)) (emit-slot m addr (car kv) (cdr kv)))))
-    (let ((has-storage (> (merge-n-slot m) n-before)))
-      (if (null fields)
-          ;; account unchanged: BASE's record as is (or, absent there, one the storage forces)
-          (cond (base-acct (emit-acct-raw m (mapping-sap (snap-acct base)) (+ +header+ (* base-acct +acct-rec+))))
-                (has-storage (emit-acct m addr 0 0 +empty-code-hash+ t)))
-          (emit-fields m addr fields has-storage)))
-    (when base-acct (incf (merge-acct-i m))))))
-
-(defun write-codes (dir chain-id block base codes version)
+(defun write-codes (dir chain-id block base codes)
   "code.dat and code.idx in DIR: BASE's codes (in hash order; BASE NIL: none) merged with
    CODES: an alist of (codehash . octets) in any order, duplicates ignored (octets may be a
    function of no arguments returning them), or a function of no arguments returning the
@@ -1234,8 +828,8 @@
                             (note hash)
                             (out-sap o sap (- off 36) (+ 36 len)) (pad))))
         (loop while head do (put-new (car head) (cdr head)) (setf head (funcall next)))))
-    (values (list (list* "code.dat" (out-close o 3 n 0 0 chain-id block version))
-                  (list* "code.idx" (out-close oi 6 n 0 0 chain-id block version)))
+    (values (list (list* "code.dat" (out-close o 3 n 0 0 chain-id block))
+                  (list* "code.idx" (out-close oi 6 n 0 0 chain-id block)))
             n)))
 
 (defun finish-manifest (dir head counts files provenance)
@@ -1255,25 +849,6 @@
       (sb-posix:fsync (sb-sys:fd-stream-fd f)))
     (fsync-path dir)
     manifest))
-
-(defun merge-finish (m codes &key provenance)
-  "Copy the rest of BASE, write the code table (BASE's codes plus CODES, `write-codes`),
-   its index and the manifest. Returns the manifest. The directory is complete but not
-   yet published."
-  (copy-base-upto m nil)
-  (when (merge-base m)
-    (release-all (snap-acct (merge-base m)))
-    (release-all (snap-slot-map (merge-base m))))
-  (let* ((dir (merge-dir m)) (cid (merge-chain-id m)) (blk (merge-block m))
-         (acct (out-close (merge-accts m) 1 (merge-n-acct m) +acct-rec+ 0 cid blk))
-         (slot (out-close (merge-slots m) 2 (merge-n-slot m) +slot-rec+ 0 cid blk)))
-    (multiple-value-bind (code-files n) (write-codes dir cid blk (merge-base m) codes 1)
-      (finish-manifest dir
-                       (list* :version 1 :chain-id cid :block blk :state-root (merge-root m)
-                              (and (merge-parent m) (list :kind :layer :parent (merge-parent m))))
-                       (list :accounts (merge-n-acct m) :slots (merge-n-slot m) :codes n)
-                       (list* (list* "accounts.dat" acct) (list* "storage.dat" slot) code-files)
-                       provenance))))
 
 (defun snap-publish (parent n tmpdir &key (final (snap-path parent n)))
   "Rename the finished TMPDIR to FINAL (default PARENT/snap-N) atomically (an existing one
@@ -1298,28 +873,7 @@
                             (dotimes (i len) (setf (aref v i) (sb-sys:sap-ref-8 sap (+ off i))))
                             (push (cons hash v) codes)))))))
 
-(defun write-composed (tmpdir chain-id block root layers base &key parent provenance)
-  "Compaction, written to TMPDIR (not published). LAYERS: layer snaps, newest first.
-   PARENT NIL (major): the base at BLOCK = BASE with LAYERS applied (Lean `view`: S1 on
-   the merged state); PARENT P (minor): one layer over block P = LAYERS composed
-   (Lean `composeAll`). A v2 stack goes to `write-composed-2`. Returns the manifest."
-  (when (= 2 (snap-version (or base (first layers))))
-    (return-from write-composed (write-composed-2 tmpdir chain-id block root layers (and (null parent) base) provenance parent)))
-  (let ((m (make-merge tmpdir chain-id block root (and (null parent) base) :parent parent))
-        (out (make-obuf)))
-    (unwind-protect
-         ;; every address some layer mentions, ascending, once: the layers' account runs
-         (compose-range
-          (mapcar (lambda (l) (snap-run l :accounts nil nil)) layers)
-          (lambda (sap off)
-            (let ((addr (sap-be sap off 20)))
-              (multiple-value-bind (fields wiped) (compose-address layers base addr out :final (null parent))
-                (merge-account m addr :fields fields :wiped wiped
-                                      :raw-slots (list (obuf-sap out) +header+ (obuf-count out)))))))
-      (obuf-free out))
-    (merge-finish m (layer-codes layers) :provenance provenance)))
-
-;;; ---------------------------------------------------------------- v2: the persisted fence
+;;; ---------------------------------------------------------------- the persisted fence
 ;;;
 ;;; <name>.fnc: the header (table 7 accounts, 8 storage; count = nodes), then the nodes,
 ;;; root first, each followed by its kids' subtrees in bucket order:
@@ -1360,7 +914,7 @@
                      (emit (cdr pk) child)
                      (incf child (fence-tree-bytes (cdr pk))))))))
       (when f (emit f 0)))
-    (out-close o table nodes 0 0 chain-id block 2)))
+    (out-close o table nodes 0 0 chain-id block)))
 
 (defun read-fence-file (path)
   "The fence persisted at PATH (`write-fence-file`), or NIL for none."
@@ -1381,7 +935,7 @@
              (and (plusp (sap-be sap 16 8)) (node 0))))
       (unmap m))))
 
-;;; ---------------------------------------------------------------- v2: the writer
+;;; ---------------------------------------------------------------- the writer
 ;;;
 ;;; (make-writer dir chain-id block root &key parent expect), then the records in key order:
 ;;; for each account, its slots (`writer-slot`, ascending hslot), then its record
@@ -1499,8 +1053,8 @@
   (when (writer-pending w)
     (error "v2 writer: slots of ~A without its account record (S5)" (key-hex (writer-pending w) 0 32)))
   (let* ((dir (writer-dir w)) (cid (writer-chain-id w)) (blk (writer-block w))
-         (files (list (list* "accounts.dat" (out-close (writer-accts w) 1 (writer-n-acct w) +acct-rec-2+ 0 cid blk 2))
-                      (list* "storage.dat" (out-close (writer-slots w) 2 (writer-n-slot w) +slot-rec-2+ 0 cid blk 2)))))
+         (files (list (list* "accounts.dat" (out-close (writer-accts w) 1 (writer-n-acct w) +acct-rec-2+ 0 cid blk))
+                      (list* "storage.dat" (out-close (writer-slots w) 2 (writer-n-slot w) +slot-rec-2+ 0 cid blk)))))
     (loop for (name data ff recsize klen table) in `(("accounts" "accounts.dat" ,(writer-afill w) ,+acct-rec-2+ 32 7)
                                                       ("storage" "storage.dat" ,(writer-sfill w) ,+slot-rec-2+ 64 8))
           do (let ((f (ffill-fence ff)) (fnc (format nil "~A.fnc" name)) (n (ffill-n ff)))
@@ -1511,7 +1065,7 @@
                                                (build-fence m recsize klen n t)))
                      (unmap m))))
                (push (list* fnc (write-fence-file (merge-pathnames fnc dir) table f cid blk)) files)))
-    (multiple-value-bind (code-files n) (write-codes dir cid blk base codes 2)
+    (multiple-value-bind (code-files n) (write-codes dir cid blk base codes)
       (finish-manifest dir
                        (list* :version 2 :key-order :hashed :chain-id cid :block blk :state-root (writer-root w)
                               (and (writer-parent w) (list :kind :layer :parent (writer-parent w))))
@@ -1519,7 +1073,7 @@
                        (append files code-files)
                        provenance))))
 
-;;; ---------------------------------------------------------------- v2: reading a stack
+;;; ---------------------------------------------------------------- reading a stack
 ;;;
 ;;; By hashed key, every read a `compose-range` over the sources' runs: the layers newest
 ;;; first, then the base (Lean `viewRange_acct`, `viewRange_slot`). A layer the key's Bloom
@@ -1642,14 +1196,15 @@
                (funcall acct-fn sap off n (some #'run-stop runs))))))
         (when (< bi bn) (error "~A: ~D slot records belong to no account (S5)" (snap-dir base) (- bn bi)))))))
 
-(defun write-composed-2 (tmpdir chain-id block root layers base provenance &optional parent)
-  "Compaction of a version 2 stack into TMPDIR (not published), one `compose-accounts-2`
-   pass. PARENT NIL (major): the base at BLOCK = BASE with LAYERS applied, tombstones
-   dropped, S1 deciding which accounts it keeps. PARENT P (minor; BASE NIL): one layer over
-   block P = LAYERS composed (Lean `composeAll`): every record kept, tombstones too, each
-   account's existence mark from its newest record and WIPED if any composed layer wiped
-   it. Returns the manifest."
-  (let* ((srcs (append layers (and base (list base))))
+(defun write-composed (tmpdir chain-id block root layers base &key parent provenance)
+  "Compaction into TMPDIR (not published), one `compose-accounts-2` pass. LAYERS: layer
+   snaps, newest first. PARENT NIL (major): the base at BLOCK = BASE with LAYERS applied
+   (Lean `view`), tombstones dropped, S1 deciding which accounts it keeps. PARENT P (minor;
+   BASE not read): one layer over block P = LAYERS composed (Lean `composeAll`): every
+   record kept, tombstones too, each account's existence mark from its newest record and
+   WIPED if any composed layer wiped it. Returns the manifest."
+  (let* ((base (and (null parent) base))
+         (srcs (append layers (and base (list base))))
          (w (make-writer tmpdir chain-id block root :parent parent
                          :expect (list (reduce #'+ srcs :key #'snap-n-accounts) (reduce #'+ srcs :key #'snap-n-slots)))))
     (when base (advise-sequential (snap-acct base)) (advise-sequential (snap-slot-map base)))

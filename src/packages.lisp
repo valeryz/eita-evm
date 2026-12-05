@@ -122,19 +122,16 @@
   (:documentation "Binary snapshots and delta layers (docs/state-snapshot-format.md, docs/layered-snapshots.md).")
   (:use #:cl)
   (:export
-           #:*foreign-layer* #:+empty-code-hash+ #:acct-fields #:advise-sequential #:component-of
-           #:component-path #:compose-accounts-2 #:compose-address #:compose-range #:composition-string #:hardware-threads
-           #:int->octets #:key-range #:layer-account #:layer-map-slots #:layer-path #:layer-slot
-           #:layer-tmp-path #:lookup-account #:lookup-account-h #:make-merge #:make-obuf #:make-run #:make-writer
-           #:mapping-sap #:merge-account #:merge-finish #:obuf-count #:obuf-free #:obuf-sap
-           #:octets->int #:parse-composition #:read-manifest #:release-range #:s1-included-p #:sap-be
-           #:snap #:snap-account #:snap-acct #:snap-block #:snap-close #:snap-code #:snap-content-hash
-           #:snap-dir #:snap-kind-p #:snap-layer-p #:snap-manifest
-           #:snap-map-account-storage #:snap-map-accounts #:snap-map-codes #:snap-map-storage
+           #:*foreign-layer* #:+empty-code-hash+ #:advise-sequential #:component-of
+           #:component-path #:compose-accounts-2 #:compose-range #:composition-string #:hardware-threads
+           #:int->octets #:key-range #:layer-path #:layer-tmp-path #:lookup-account #:lookup-account-h
+           #:make-run #:make-writer #:mapping-sap #:octets->int #:parse-composition #:read-manifest #:release-range #:s1-included-p #:sap-be
+           #:snap #:snap-acct #:snap-block #:snap-close #:snap-code #:snap-content-hash
+           #:snap-dir #:snap-kind-p #:snap-layer-p #:snap-manifest #:snap-map-codes
            #:snap-n-accounts #:snap-n-codes #:snap-n-slots #:snap-open #:snap-p #:snap-parent
-           #:snap-path #:snap-publish #:snap-run #:snap-sealed-p #:snap-slot #:snap-slot-map
-           #:snap-tmp-path #:snap-verify #:snap-version #:view-account #:view-account-h #:view-code
-           #:view-has-storage-p #:view-map-account-storage #:view-map-storage-h #:view-slot
+           #:snap-path #:snap-publish #:snap-run #:snap-sealed-p #:snap-slot-map
+           #:snap-tmp-path #:snap-verify #:view-account #:view-account-h #:view-code
+           #:view-has-storage-p #:view-map-storage-h #:view-slot
            #:view-slot-h #:write-composed #:writer-account #:writer-finish #:writer-record
            #:writer-slot #:zero-bytes-p))
 
@@ -157,11 +154,10 @@
 
 (defpackage #:eita.state.root
   (:documentation "The streaming state root of a snapshot stack (the anchors' root check; `eita check-root`), and
-   the root-gated import of another client's state (`eita import-reth`) and of a version 1 state
-   (`eita convert-snapshot`).")
+   the root-gated import of another client's state (`eita import-reth`).")
   (:use #:cl #:cffi)
   (:export
-           #:assemble #:convert-snapshot #:convert-stack #:dense-above-p #:frontier-subref #:import-main #:import-reth #:main
+           #:assemble #:dense-above-p #:frontier-subref #:import-main #:import-reth #:main
            #:make-stack-trie #:snapshot-root
            #:st-finish #:st-push #:st-reset #:st-root-bytes))
 

@@ -194,7 +194,7 @@ def Acct.isEmpty (f : Acct) : Bool := f.nonce == 0 && f.balance == 0 && f.code =
 def HasSto (s : State A S Acct) (a : A) : Prop := ∃ k, s.slot a k ≠ 0
 
 open Classical in
-/-- `merge-account`'s output for one address: what a base snapshot holds. -/
+/-- A base writer's output for one address (S1): what a base snapshot holds. -/
 noncomputable def mat (s : State A S Acct) : State A S Acct where
   acct a := match s.acct a with
     | none => if HasSto s a then some ⟨0, 0, ec, true⟩ else none
@@ -301,7 +301,7 @@ theorem view_mat_base (base : State A S Acct) (ds : List (Delta A S Acct))
       ih (fun d' h => hds d' (List.mem_cons_of_mem _ h))]
 
 /-- Major compaction: the layers `lo` (all at or below the compaction block) are merged
-    into the base, `base' = mat (applyAll lo base)` — `CompactOK`, the merge writer's
+    into the base, `base' = mat (applyAll lo base)` — `CompactOK`, `write-composed`'s
     contract. The layers above read the same over the new base. -/
 theorem compact_view (base : State A S Acct) (hi lo : List (Delta A S Acct))
     (hhi : ∀ d ∈ hi, FieldsCover d) :

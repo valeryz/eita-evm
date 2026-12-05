@@ -10,10 +10,8 @@ composers), `src/state/snapshot-world.lisp` (the replay's stack, writer, compact
 `src/state/anchors.lisp` (anchors, root checks), `src/state/root.lisp` (the root checker over a
 stack), `src/state/recovery.lisp` (resume point, GC). File format and the terms used here:
 [state-snapshot-format.md](state-snapshot-format.md); this document describes the running
-system. Its files are in the format of the stack's base: that document's legacy format (its
-Appendix A) for a chain replayed from genesis, version 2 for a chain started from an import
-or converted from version 1 (`eita convert-snapshot`, state-snapshot-format.md §10) (§3, "A
-stack over a version 2 base").
+system. Its files are in that document's format, version 2: records keyed by hashed key (§3,
+"A stack over a version 2 base").
 
 ## 1. The stack
 
@@ -92,8 +90,8 @@ stack over a version 2 base").
 - `MANIFEST.sexp`: as a base's, plus `:kind :layer :parent P`; `:state-root` is the header root
   at its block (what a check of the stack at N, or a base compacted to N, expects).
 
-Each layer gets a **Bloom filter** over its addresses at open (k = 3, 16 bits per address), so a
-lookup for an address the layer does not mention costs three bit tests.
+Each layer gets a **Bloom filter** over its account keys at open (k = 3, 16 bits per key), so a
+lookup for an account the layer does not mention costs three bit tests.
 
 **A composition** is written in an anchor line's hash field, oldest first:
 `s4900000.4659a9fe4981dc3e+l4900000-4902000.2b53b206b9fa6058` (a base, then layers, each with its
@@ -120,28 +118,16 @@ SELFDESTRUCT), not every slot the wipe removed.
 
 `compose-range` is the one merge of sorted record runs over a key range: a k-way merge, newest
 wins, stopping at a source that wiped the account (Lean `composeRuns`,
-`docs/state-snapshot-format.md` §6). `compose-address` gives it one address's slot runs through a
-run of layers (optionally with the base), on raw records. It serves minor compaction (zeros kept),
-major compaction and the root check (zeros dropped, S1 applied by the merge writer,
-`merge-account :raw-slots`).
-
-**The root check** (`state/root.lisp <base> <layer>...`) streams: chunks of 4,096 base accounts
-in parallel; each chunk's address range picks up the layer addresses in it (`compose-range`
-over the layers' account records), and an address any layer mentions is composed over the base records
-the scan is at (`:base-at`, a merge-join; the base is read once, without its fence). A base
-storage of over 1M slots is the exception: only its layers are composed (tombstones kept), and
-`giant-root` lays them over the base's records in place while it builds that storage's trie
-with every thread (split by the hashed keys' top byte; 6 B a slot off the heap). Ethereum at
-4.9M (22M accounts, 36M slots, up to 13 layers): 18.3–20.5 s.
+`docs/state-snapshot-format.md` §6). Through `compose-accounts-2` (below) it serves minor
+compaction (zeros kept), major compaction and the root check (zeros dropped, S1 applied).
 
 ### A stack over a version 2 base
 
-A chain started from an import (`eita import-reth`, state-snapshot-format.md §10) or
-converted from version 1 (`eita convert-snapshot`, same section) has a version 2 base: records keyed by `keccak(addr)` and `keccak(slot)`, and possibly no
-addresses (reth's hashed tables hold none: an imported record's address field is zero). One
-rule decides the format of everything on disk: **a stack has its base's format**. Over a
-version 2 base the writer writes version 2 layers, compaction composes version 2 sources and
-the root check reads them as one version 2 stack.
+Every stack is version 2: a chain replayed from genesis writes its genesis base in it
+(`genesis-base!`), and one started from an import (`eita import-reth`,
+state-snapshot-format.md §10) starts from one. Records are keyed by `keccak(addr)` and
+`keccak(slot)`, and may hold no address (reth's hashed tables hold none: an imported record's
+address field is zero). Version 1 stacks (raw keys) are no longer read.
 
 | tier | keyed by | who hashes |
 |---|---|---|
@@ -149,20 +135,21 @@ the root check reads them as one version 2 stack.
 | disk layers, base | `keccak(addr)`, `keccak(slot)` | the fault (replay thread), the writer (its own thread) |
 
 - **Faults.** `view-account` / `view-slot` walk the stack newest first, asking the RAM
-  layers by address and slot; at the first version 2 snap they hand the rest of the stack to
+  layers by address and slot; at the first snap they hand the rest of the stack to
   the hashed reader (`lookup-account-h`, `view-slot-h`). The hashes are computed only when
   the walk gets there (a RAM layer that answers needs none), through two direct-mapped caches
   on the replay thread (4,096 addresses, 65,536 slots), so an account and the run of its
   slots a contract touches hash the address once. Whether an empty account has storage (S1)
   compares the RAM layers' slots, hashed, with the disk tiers' (`view-has-storage-p`).
-- **The writer** (`write-ram-tables` → `write-layer-2`) hashes each address and slot of the
-  frozen hot set on its own thread, sorts them and writes them through the version 2 writer
-  (`make-writer`), the one owner of the order and the fences of a base, an import and a layer.
+- **The writer** (`write-ram-tables` → `write-ram-snap`) hashes each address and slot of the
+  frozen hot set (or of the genesis world) on its own thread, sorts them and writes them through
+  the writer (`make-writer`), the one owner of the order and the fences of a base, an import and
+  a layer.
   The record carries the address the EVM touched.
 - **Compaction.** Minor and major are one pass, `compose-accounts-2`: the sources' account
   runs merged by hashed key, each account's slots composed under it up to a source that wiped
   it. Major drops tombstones and applies S1; minor keeps them and ORs the WIPED bits.
-- **The root check** (`snapshot-root` over a version 2 base and layers) runs the same pass
+- **The root check** (`snapshot-root` over a base and layers) runs the same pass
   over each 16th of the key space into two stack tries per thread: no sort, no scratch
   files. The importer's root gate is that pass over a base alone.
 - **Addresses.** Nothing on the replay's paths reads a record's address field. The world, the
@@ -171,8 +158,8 @@ the root check reads them as one version 2 stack.
   is on disk once the replay has touched it; a zero address field means only "not known yet",
   which an export or a metric that lists accounts from a snapshot must not read as 0x00…00.
 
-`tests/snapshot-tiers.lisp` runs 13 BlockchainTests directories in RAM, over a version 1
-base and over the same base converted to version 2 (addresses zeroed): a layer per block and
+`tests/snapshot-tiers.lisp` runs 13 BlockchainTests directories in RAM, over a base of the
+pre-state and over the same base with its addresses zeroed: a layer per block and
 the stack's root every block, then minor and major compaction, root-checked. The roots and the
 observers' output (the fact log's inputs) must be identical across the tiers. A reth dev chain
 (storage v2) tests the import end to end: its state at block 16 imported, blocks 17-46
@@ -196,8 +183,8 @@ replayed with a root check at every block, and a resume from the anchor at 30.
    it and every file must have its recorded size. The bytes are not re-read: the root check read
    exactly these files, a component is immutable once published, and the next anchor's check
    reads every byte again (`EITA_RESUME_VERIFY=1` re-hashes them first: for a 206 GB Ethereum
-   base about 14 min at 250 MB/s). The fences are built on their own thread while the replay
-   runs (lookups binary-search until then). A point without an anchored composition (a bisect
+   base about 14 min at 250 MB/s). The fences are read from their files (the writer persisted
+   them). A point without an anchored composition (a bisect
    layer, a copied snapshot) has its bytes re-hashed and is root-checked before anything runs on
    it.
 5. **One point per block** in recovery: the first sealed of its anchored compositions (passed
@@ -213,9 +200,9 @@ replayed with a root check at every block, and a resume from the anchor at 30.
    waits for its check.
 9. **A root checker lives only as long as its replay**: spawned with `--parent <pid>`, it exits
    within a second once that process is no longer its parent (it polls `getppid`, on Linux and
-   macOS), releasing its heap and threads. Its scratch (`.root-N-PID/`) and its output files
-   (deleted before each spawn: fresh inodes) are its own, so a replacement replay never shares
-   them with a dying checker; startup removes stale `.root-*/` and `state-*.rootout`.
+   macOS), releasing its heap and threads. Its output files (deleted before each spawn: fresh
+   inodes) are its own, so a replacement replay never shares them with a dying checker; startup
+   removes stale `state-*.rootout`.
 
 The concurrent protocols behind invariants 3, 6, 7 and 8 are modelled in Veil
 (`verify/protocols/`: `LayerGcFixed`, `Compaction`, `CompactionDeepReorg`).
@@ -240,8 +227,8 @@ mirrors `dumpsOf`/`keepFiles`/`gcFiles` and is checked against `lake exe recover
 (40,000 vectors, half of them layered).
 
 Assumed (hypotheses, not theorems): the writer implements its contract (`LayerOK`: the layer it
-writes turns the canonical state at its parent into the one at its block); the merge writer
-implements `mat ∘ apply` (`CompactOK`); keccak collision resistance (a matching root means a
+writes turns the canonical state at its parent into the one at its block); major compaction
+(`write-composed`) implements `mat ∘ apply` (`CompactOK`); keccak collision resistance (a matching root means a
 matching state); the replay is a function of the blocks (a reorg re-execution reproduces the
 canonical branch).
 
@@ -288,10 +275,10 @@ canonical branch).
 - **Memory**: with a 16 GB heap and a 5 GB budget, Ethereum 13.75M–14.0M through an anchor and a
   major compaction keeps dynamic usage ≤ 5.4 GB and anonymous RSS 6.6 GB; GC is 4.9 % of wall.
 
-## 7. Next: snapshot v2 and the per-block root
+## 7. Next: the per-block root
 
-Specified in [state-snapshot-format.md](state-snapshot-format.md): records sorted by hashed
-key, a frontier of subtrie references per anchor (`frontier-N/`), a root worker that checks
+Specified in [state-snapshot-format.md](state-snapshot-format.md): a frontier of subtrie
+references per anchor (`frontier-N/`), a root worker that checks
 every block's root in the replay's process, the RAM reorg window with quarter-point disk layers
 in place of minor compaction, and compaction to a verified anchor with the root computed in its
 pass. Lean: `lean/Evm/Trie/Frontier.lean`, `Persist/Layered.lean` Part E; Veil: `RootWorker`,

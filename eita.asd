@@ -70,7 +70,6 @@
                (:file "state/worlds")
                (:file "state/root")
                (:file "state/import")         ; eita import-reth: a reth node's state as a base
-               (:file "state/convert")        ; eita convert-snapshot: a v1 state as a v2 base
                ;; the API
                (:file "eita"))
   :in-order-to ((test-op (test-op "eita/test"))))
