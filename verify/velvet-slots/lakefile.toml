@@ -1,8 +1,8 @@
 name = "velvetSlots"
 defaultTargets = ["Slots"]
 
-# verse-lab/velvet main at b2a349a (2026-11-05; Apache-2.0), on core's toolchain (lean-toolchain is a
-# link to ../../lean/lean-toolchain). Velvet needs only plausible; core's lean/ package is not
+# verse-lab/velvet main at b2a349a (2026-11-05; Apache-2.0), on Lean v4.35.0 (its own lean-toolchain:
+# Velvet has no v4.36 revision; core's lean/ is on v4.36). Velvet needs only plausible; core's lean/ package is not
 # required (that would pull Mathlib in), so core's main build gains no dependency.
 [[require]]
 name = "velvet"

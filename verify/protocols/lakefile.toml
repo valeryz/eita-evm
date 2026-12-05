@@ -2,8 +2,8 @@ name = "eitaProtocols"
 defaultTargets = ["EitaVeil"]
 
 # verse-lab/veil at 22cbf1a (Apache-2.0; it brings lean-smt and the cvc5 bindings, Apache-2.0,
-# and fetches cvc5's BSD-3 release binary), on core's toolchain (lean-toolchain is a link to
-# ../../lean/lean-toolchain). lake-manifest.json pins every dependency by full SHA. Core's lean/
+# and fetches cvc5's BSD-3 release binary), on Lean v4.35.0 (its own lean-toolchain: Veil has no
+# v4.36 revision; core's lean/ is on v4.36). lake-manifest.json pins every dependency by full SHA. Core's lean/
 # package is not required: core's main build gains no dependency.
 [[require]]
 name = "veil"

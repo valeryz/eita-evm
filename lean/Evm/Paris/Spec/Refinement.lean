@@ -81,7 +81,7 @@ theorem parisBlockReward_sound (k : Nat) (coinbase : Evm.Address) (number : Nat)
     IsParisBlockReward coinbase pre post := by
   intro h hk
   unfold Evm.Frontier.Vm.Block.payRewards at h
-  rw [if_pos hk] at h
+  rw [ite_eq_left hk] at h
   subst h; rfl
 
 /-! ## Notes

@@ -2,8 +2,8 @@
 
 The slot table's decisions (`c/world_slots_emit.c`) are [Velvet](https://github.com/verse-lab/velvet) methods
 (verse-lab/velvet `b2a349a`, Apache-2.0), proved for **every capacity** against core's model
-`lean/Evm/CL/WorldSlotsModel.lean`, and printed to C by `Slots/CPrint.lean`. A Lake package of its own, on core's
-toolchain (`lean-toolchain` links to `../../lean/lean-toolchain`): it needs only Velvet (and Velvet's plausible),
+`lean/Evm/CL/WorldSlotsModel.lean`, and printed to C by `Slots/CPrint.lean`. A Lake package of its own, on Lean
+v4.35.0 (its own `lean-toolchain`: Velvet has no v4.36 revision; core's `lean/` is on v4.36): it needs only Velvet (and Velvet's plausible),
 not Mathlib, so core's `lean/` package gains no dependency. Core's model file is compiled here in place (the
 `WorldSlotsModel` lib in `lakefile.toml`: `srcDir = "../../lean"`); it imports nothing.
 

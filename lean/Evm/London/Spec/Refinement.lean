@@ -79,7 +79,7 @@ theorem validDeployedCode_tx_sound (k : Nat) (snap : Environment) (newAddr : Evm
   by_cases he : 0 < sub.output.size ∧ sub.output.get! 0 = (0xEF : UInt8)
   · exfalso
     unfold Evm.Frontier.Vm.Tx.createEnd at h
-    simp only [hk, he, and_self, if_true] at h
+    simp only [hk, he, and_self, ite_true] at h
     split at h <;> simp at h
   · by_cases hz : sub.output.size = 0
     · exact Or.inl hz
@@ -98,7 +98,7 @@ theorem validDeployedCode_create_sound (r : Evm.Frontier.Vm.Create.Rules) (paren
   by_cases he : 0 < sub.output.size ∧ sub.output.get! 0 = (0xEF : UInt8)
   · exfalso
     unfold Evm.Frontier.Vm.Create.resume at h
-    simp only [hr, he, and_self, if_true] at h
+    simp only [hr, he, and_self, ite_true] at h
     split at h
     · unfold Evm.Frontier.Vm.Create.push at h
       simp only [bind, Evm.Frontier.Vm.Spec.Except.bind_eq_ok] at h

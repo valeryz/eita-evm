@@ -201,7 +201,7 @@ theorem blake2f_sound
     · simp [hs, hg] at h
     · by_cases hf : Evm.Crypto.Blake2f.flag input ≠ 0 ∧ Evm.Crypto.Blake2f.flag input ≠ 1
       · simp [hs, hg, hf] at h
-      · simp only [hs, hg, hf, if_false, Except.ok.injEq, Prod.mk.injEq] at h
+      · simp only [hs, hg, hf, ite_false, Except.ok.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
         refine ⟨by omega, by omega, by omega, rfl, rfl⟩
 

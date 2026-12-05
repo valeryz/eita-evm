@@ -1,7 +1,7 @@
 #!/bin/bash
 # verify-velvet-slots.sh — the native slot table (c/world_slots_emit.c) is the Velvet package's
 # output, byte for byte, and every proof behind it checks:
-#   1. builds verify/velvet-slots/ (its own Lake package: Velvet, on core's toolchain): every
+#   1. builds verify/velvet-slots/ (its own Lake package: Velvet, on its own Lean v4.35.0): every
 #      prove_correct and lemma; the printer;
 #   2. the main theorems' axioms (Slots/Axioms.lean) are only propext, Classical.choice, Quot.sound;
 #   3. the printer's negative tests (PrinterNeg.lean) still fail as expected;

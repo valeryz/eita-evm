@@ -240,9 +240,15 @@ def ours (env : Environment) (c : Name) : Bool :=
 def isNativeAux (n : Name) : Bool :=
   n.components.any (· == `native_decide) && n.components.any (· == `_native)
 
+/-- Lean ≥ v4.36 gives every inductive `T` with several constructors `T.ctorIdx`
+    `@[implemented_by T.ctorIdx._impl]` (`Lean.mkCtorIdx`: the runtime tag read the compiler
+    already trusts for every `match`), not a function of ours: exempt exactly that pair. -/
 def flagged (env : Environment) (c : Name) : Option String :=
   if isExtern env c then some "@[extern]"
-  else (Compiler.implementedByAttr.getParam? env c).map (s!"@[implemented_by {·}]")
+  else match Compiler.implementedByAttr.getParam? env c with
+    | some impl => if (isCtorIdxCore? env c).isSome && impl == c ++ `_impl then none
+                   else some s!"@[implemented_by {impl}]"
+    | none => none
 
 /-- What running `c` may run: its value (definitions, opaques), its compiled `_unsafe_rec`. -/
 def execDeps (env : Environment) (c : Name) : Array Name :=

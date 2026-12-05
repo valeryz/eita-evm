@@ -512,10 +512,10 @@ theorem applyAuthorization_sound (chainId : Evm.U256)
   have hN : Evm.Frontier.Vm.Tx.secp256k1n = secp256k1n := rfl
   rw [hN]
   by_cases hpre : AuthPrechecks chainId auth
-  · rw [if_neg (not_not_intro hpre)]
+  · rw [ite_eq_right (not_not_intro hpre)]
     obtain ⟨hc, hn, hy, hr0, hrN, hs0, hsN⟩ := hpre
-    rw [if_neg (not_not_intro hc), if_neg (by omega),
-      if_neg (not_not_intro ⟨hy, hr0, hrN, hs0, hsN⟩)]
+    rw [ite_eq_right (not_not_intro hc), ite_eq_right (by omega),
+      ite_eq_right (not_not_intro ⟨hy, hr0, hrN, hs0, hsN⟩)]
     cases hr : recover auth with
     | none => rfl
     | some au =>
@@ -560,17 +560,17 @@ theorem applyAuthorization_sound (chainId : Evm.U256)
             simp only [hsz, ne_eq, not_true_eq_false, not_false_eq_true, ite_true, ite_false,
               true_and, false_and, or_false, false_or] <;>
             first | rfl | trivial | (exfalso; simp_all [isDelegationDesignator])
-  · rw [if_pos hpre]
+  · rw [ite_eq_left hpre]
     by_cases hc : auth.chainId = chainId ∨ auth.chainId = 0
-    · rw [if_neg (not_not_intro hc)]
+    · rw [ite_eq_right (not_not_intro hc)]
       by_cases hn : auth.nonce.toNat ≥ 2 ^ 64 - 1
-      · rw [if_pos hn]
-      · rw [if_neg hn]
+      · rw [ite_eq_left hn]
+      · rw [ite_eq_right hn]
         have hsig : ¬ (auth.yParity.toNat ≤ 1 ∧ 0 < auth.r.toNat ∧ auth.r.toNat < secp256k1n ∧
             0 < auth.s.toNat ∧ auth.s.toNat ≤ secp256k1n / 2) := fun hs =>
           hpre ⟨hc, by omega, hs⟩
-        rw [if_pos hsig]
-    · rw [if_pos hc]
+        rw [ite_eq_left hsig]
+    · rw [ite_eq_left hc]
 
 /-- The authorization list (`Tx.message`'s `tx.auths.foldl (authorize …)`) refines
     `IsApplyAuthorizations`, by induction from `applyAuthorization_sound`. EELS

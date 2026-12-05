@@ -133,13 +133,13 @@ theorem destCheck_run (H : Helpers) (m : Mach) (s : RS) (v : JumpView m s) :
   constructor
   · rintro ⟨h1, h2, h3, h4, h5⟩
     have hz := hhi.mpr ⟨h1, h2, h3⟩
-    rw [if_neg (by simp [hz]), run_cons_step H _ _ _ _ rfl rfl, run_cons_step H _ _ _ _ rfl rfl,
-        run_cons_condFar H _ _ _ _ _ rfl, if_neg (by simpa using fun h => (hlt.mp h) h4),
+    rw [ite_eq_right (by simp [hz]), run_cons_step H _ _ _ _ rfl rfl, run_cons_step H _ _ _ _ rfl rfl,
+        run_cons_condFar H _ _ _ _ _ rfl, ite_eq_right (by simpa using fun h => (hlt.mp h) h4),
         run_cons_step H _ _ _ _ rfl rfl, run_cons_step H _ _ _ _ rfl (step_ldrbReg ..),
         run_cons_step H _ _ _ _ rfl (step_cmpImmWHex ..), run_cons_condFar H _ _ _ _ _ rfl,
-        if_neg (by simp only [AsmRun.set_regs, AsmRun.set_mem, AsmRun.withFlags_flags,
-          AsmRun.withFlags_regs, AsmRun.withFlags_mem, ite_true, reduceCtorEq,
-          ite_false]; rw [ne_byte_one]; exact fun h => h (hmap.mpr h5)),
+        ite_eq_right (by simp only [AsmRun.set_regs, AsmRun.set_mem, AsmRun.withFlags_flags,
+                AsmRun.withFlags_regs, AsmRun.withFlags_mem, ite_true, reduceCtorEq,
+                ite_false]; rw [ne_byte_one]; exact fun h => h (hmap.mpr h5)),
         run_cons_step H _ _ _ _ rfl rfl, run_nil]
     refine ⟨_, rfl, ?_, rfl, rfl, ?_⟩
     · simp [v.x6]
@@ -147,20 +147,20 @@ theorem destCheck_run (H : Helpers) (m : Mach) (s : RS) (v : JumpView m s) :
   · intro hno
     by_cases h1 : m.tos.l1 = 0 ∧ m.tos.l2 = 0 ∧ m.tos.l3 = 0
     · have hz := hhi.mpr h1
-      rw [if_neg (by simp [hz]), run_cons_step H _ _ _ _ rfl rfl, run_cons_step H _ _ _ _ rfl rfl,
+      rw [ite_eq_right (by simp [hz]), run_cons_step H _ _ _ _ rfl rfl, run_cons_step H _ _ _ _ rfl rfl,
           run_cons_condFar H _ _ _ _ _ rfl]
       by_cases h4 : m.tos.l0 < m.codeSize
       · have h5 : ¬ m.jumpDest m.tos.l0 = true := fun h5 => hno ⟨h1.1, h1.2.1, h1.2.2, h4, h5⟩
-        rw [if_neg (by simpa using fun h => (hlt.mp h) h4),
+        rw [ite_eq_right (by simpa using fun h => (hlt.mp h) h4),
             run_cons_step H _ _ _ _ rfl rfl, run_cons_step H _ _ _ _ rfl (step_ldrbReg ..),
             run_cons_step H _ _ _ _ rfl (step_cmpImmWHex ..), run_cons_condFar H _ _ _ _ _ rfl,
-            if_pos (by simp only [AsmRun.set_regs, AsmRun.set_mem, AsmRun.withFlags_flags,
-              AsmRun.withFlags_regs, AsmRun.withFlags_mem, ite_true, reduceCtorEq,
-              ite_false]; rw [ne_byte_one]; exact fun h => h5 (hmap.mp h))]
+            ite_eq_left (by simp only [AsmRun.set_regs, AsmRun.set_mem, AsmRun.withFlags_flags,
+                   AsmRun.withFlags_regs, AsmRun.withFlags_mem, ite_true, reduceCtorEq,
+                   ite_false]; rw [ne_byte_one]; exact fun h => h5 (hmap.mp h))]
         exact ⟨_, rfl⟩
-      · rw [if_pos (by simpa using hlt.mpr h4)]
+      · rw [ite_eq_left (by simpa using hlt.mpr h4)]
         exact ⟨_, rfl⟩
-    · rw [if_pos (by simp only [AsmRun.set_regs, ite_true]; exact decide_eq_true (fun h => h1 (hhi.mp h)))]
+    · rw [ite_eq_left (by simp only [AsmRun.set_regs, ite_true]; exact decide_eq_true (fun h => h1 (hhi.mp h)))]
       exact ⟨_, rfl⟩
 
 /-- **JUMP's destination check is what its instructions do.** From a state that
@@ -180,12 +180,12 @@ theorem jumpValidate_sem (H : Helpers) (m : Mach) (s : RS) (v : JumpView m s) (h
   · obtain ⟨s', hr, h21, -⟩ := hd.1 h
     have h' := h; unfold jumpOk at h'
     left; refine ⟨s', hr, ?_, ?_⟩
-    · simp only [Op.denote]; rw [if_pos h']; exact ht
-    · simp only [Op.denote]; rw [if_pos h']; exact h21
+    · simp only [Op.denote]; rw [ite_eq_left h']; exact ht
+    · simp only [Op.denote]; rw [ite_eq_left h']; exact h21
   · obtain ⟨s', hr⟩ := hd.2 h
     have h' := h; unfold jumpOk at h'
     right; refine ⟨s', hr, ?_⟩
-    simp only [Op.denote]; rw [if_neg h']
+    simp only [Op.denote]; rw [ite_eq_right h']
 
 /-! ## JUMPI: `jumpiCheck` -/
 
@@ -263,7 +263,7 @@ theorem jumpiCheck_sem (H : Helpers) (m : Mach) (s : RS) (v : JumpiView m s) (ht
   simp only [AsmRun.set_regs, ite_true, reduceCtorEq, ite_false]
   constructor
   · intro h0
-    rw [if_pos (hz.mpr h0)]
+    rw [ite_eq_left (hz.mpr h0)]
     rw [show AsmRun.skipTo "_eita_jumpi_fallthrough"
         (([ .orr3 .x14 .x7 .x8, .orr3 .x14 .x14 .x9, .cbnzSym .x14 "_eita_invalid_jump",
           .ldrOff .x14 .x20 72, .cmpReg .x6 .x14, .bSym .hs "_eita_invalid_jump" ] ++ jumpDestInstrs ++
@@ -271,10 +271,10 @@ theorem jumpiCheck_sem (H : Helpers) (m : Mach) (s : RS) (v : JumpiView m s) (ht
         simp [AsmRun.skipTo, jumpDestInstrs], run_nil]
     refine ⟨_, rfl, ?_, by simp⟩
     have h0' := h0; unfold nosZero at h0'
-    simp only [Op.denote]; rw [if_pos h0']
+    simp only [Op.denote]; rw [ite_eq_left h0']
   · intro h0
     have h0' := h0; unfold nosZero at h0'
-    rw [if_neg (fun h => h0 (hz.mp h)), run_append H _ _ _ destCheck_closed]
+    rw [ite_eq_right (fun h => h0 (hz.mp h)), run_append H _ _ _ destCheck_closed]
     have v' : JumpView m _ := v.toJumpView.congr (t := ((s.set .x14 (s.regs .x10 ||| s.regs .x11)).set .x15
         (s.regs .x12 ||| s.regs .x13)).set .x14 ((s.regs .x10 ||| s.regs .x11) ||| (s.regs .x12 ||| s.regs .x13)))
       rfl (by intro r hr; rcases hr with rfl | rfl | rfl | rfl | rfl <;> simp)
@@ -283,12 +283,12 @@ theorem jumpiCheck_sem (H : Helpers) (m : Mach) (s : RS) (v : JumpiView m s) (ht
     · obtain ⟨s', hr, h21, -⟩ := hd.1 h
       have h' := h; unfold jumpOk at h'
       left; rw [hr]; refine ⟨s', by simp [run_cons_label], ?_, ?_⟩
-      · simp only [Op.denote]; rw [if_neg h0', if_pos h']; exact ht
-      · simp only [Op.denote]; rw [if_neg h0', if_pos h']; exact h21
+      · simp only [Op.denote]; rw [ite_eq_right h0', ite_eq_left h']; exact ht
+      · simp only [Op.denote]; rw [ite_eq_right h0', ite_eq_left h']; exact h21
     · obtain ⟨s', hr⟩ := hd.2 h
       have h' := h; unfold jumpOk at h'
       right; rw [hr]; refine ⟨s', rfl, ?_⟩
-      simp only [Op.denote]; rw [if_neg h0', if_neg h']
+      simp only [Op.denote]; rw [ite_eq_right h0', ite_eq_right h']
 
 /-! ## The memory-expansion gadget (`memExpandInstrs`)
 
@@ -332,8 +332,8 @@ theorem memExpandInstrs_run (H : Helpers) (st : BitVec 64) (e : Nat) (rest : Lis
       run_cons_step H _ _ _ _ (ctrl_cmpReg ..) (step_cmpReg ..), run_cons_bhiOog]
   rs_simp
   rw [h20, h0, hi_subFlags, toNat_ofNat64 _ he, ← hcapE]
-  refine ⟨fun hlt => ⟨_, by rw [if_pos (by simpa using hlt)]⟩, fun hle => ?_⟩
-  rw [if_neg (by simp; omega),
+  refine ⟨fun hlt => ⟨_, by rw [ite_eq_left (by simpa using hlt)]⟩, fun hle => ?_⟩
+  rw [ite_eq_right (by simp; omega),
       run_cons_step H _ _ _ _ (ctrl_addImm ..) (step_addImm ..),
       run_cons_step H _ _ _ _ (ctrl_lsrImm ..) (step_lsrImm ..),
       run_cons_step H _ _ _ _ (ctrl_ldrOff ..) (step_ldrOff ..),
@@ -343,13 +343,13 @@ theorem memExpandInstrs_run (H : Helpers) (st : BitVec 64) (e : Nat) (rest : Lis
   rs_simp
   rw [h20, h0, ls_subFlags, words_bv e (by omega), oldWords_bv, ← hmsE]
   by_cases hw : wordsOf e ≤ (msAt s.mem st).toNat / 32
-  · rw [if_pos (by simpa using hw), skipTo_7_interp, run_cons_label]
+  · rw [ite_eq_left (by simpa using hw), skipTo_7_interp, run_cons_label]
     refine ⟨_, rfl, ?_, ?_, ?_, ?_⟩
     · rs_simp
-    · rs_simp; unfold ecost; rw [if_pos hw]; simp
+    · rs_simp; unfold ecost; rw [ite_eq_left hw]; simp
     · intro r h14 h15 h16 h17; rs_simp; simp [h14, h15]
-    · rs_simp; rw [if_pos hw]
-  · rw [if_neg (by simpa using hw),
+    · rs_simp; rw [ite_eq_left hw]
+  · rw [ite_eq_right (by simpa using hw),
         run_cons_step H _ _ _ _ (ctrl_mulReg ..) (step_mulReg ..),
         run_cons_step H _ _ _ _ (ctrl_addLsr ..) (step_addLsr ..),
         run_cons_step H _ _ _ _ (ctrl_addLsl ..) (step_addLsl ..),
@@ -379,10 +379,10 @@ theorem memExpandInstrs_run (H : Helpers) (st : BitVec 64) (e : Nat) (rest : Lis
         (msAt s.mem st >>> 5 + (msAt s.mem st >>> 5 * (msAt s.mem st >>> 5)) >>> 9 + msAt s.mem st >>> 5 <<< 1)).toNat =
         ecost ((msAt s.mem st).toNat / 32) (wordsOf e) := by
       rw [BitVec.toNat_sub_of_le hle', mcost_bv _ hnw, mcost_bv _ how, words_bv e (by omega), oldWords_bv]
-      unfold ecost; rw [if_neg hw]
+      unfold ecost; rw [ite_eq_right hw]
     have hsmall : ecost ((msAt s.mem st).toNat / 32) (wordsOf e) < 2 ^ 62 := by
       have : wordsOf e < 2 ^ 28 := wordsOf_le e _ hle hcap
-      unfold ecost mcost; rw [if_neg hw]
+      unfold ecost mcost; rw [ite_eq_right hw]
       have : wordsOf e * wordsOf e < 2 ^ 56 := by
         have := Nat.mul_lt_mul_of_lt_of_lt this this; omega
       omega
@@ -396,7 +396,7 @@ theorem memExpandInstrs_run (H : Helpers) (st : BitVec 64) (e : Nat) (rest : Lis
       rw [BitVec.toNat_add, hcostv, Nat.mod_eq_of_lt (by omega)]
     · intro r h14 h15 h16 h17; rs_simp; simp [h14, h15, h16, h17]
     · rs_simp
-      rw [h20, if_neg hw]
+      rw [h20, ite_eq_right hw]
       try rw [h0]
       show (ld64 (st64 _ (off st 48) _) (off st 48)).toNat = _
       rw [ld64_st64_same, aligned_bv e (by omega) (by unfold wordsOf; omega)]
@@ -468,7 +468,7 @@ theorem memRange_run (H : Helpers) (lenP offP : Nat) (dst : Reg) (L0 L1 : String
     intro a b ha hb
     simp only [bcHolds, addFlags, toNat_ofNat64 _ ha, toNat_ofNat64 _ hb]
   by_cases hlh : len.l1 = 0 ∧ len.l2 = 0 ∧ len.l3 = 0
-  · rw [if_neg (by simpa [and_assoc] using hl.hi_zero.mpr hlh),
+  · rw [ite_eq_right (by simpa [and_assoc] using hl.hi_zero.mpr hlh),
         run_cons_step H _ _ _ _ (ctrl_subImm ..) (step_subImm ..),
         run_cons_step H _ _ _ _ (ctrl_addLsl5 ..) (step_addLsl5 ..), run_cons_cbzLbl]
     rs_simp
@@ -477,7 +477,7 @@ theorem memRange_run (H : Helpers) (lenP offP : Nat) (dst : Reg) (L0 L1 : String
     by_cases hl0 : len.l0 = 0
     · -- zero length: end 0, any offset
       have hE : memRangeEnd off len = some 0 := by simp [memRangeEnd, hlh, hl0]
-      rw [if_pos hl0]
+      rw [ite_eq_left hl0]
       simp only [AsmRun.skipTo, beq_self_eq_true, Bool.true_or, ite_true, reduceCtorEq, ite_false,
         Bool.false_eq_true]
       rw [run_cons_label, run_cons_step H _ _ _ _ (ctrl_movImm ..) (step_movImm ..), run_cons_label]
@@ -485,7 +485,7 @@ theorem memRange_run (H : Helpers) (lenP offP : Nat) (dst : Reg) (L0 L1 : String
       rw [hE] at he'; cases he'
       refine ⟨_, rfl, by rs_simp, by rs_simp, by rs_simp, by decide, ?_⟩
       intro r h14 h15 h16 h17 hdr; rs_simp; simp [h14, h15, h16, h17, hdr]
-    · rw [if_neg hl0,
+    · rw [ite_eq_right hl0,
           run_cons_step H _ _ _ _ (ctrl_ldrOff ..) (step_ldrOff ..),
           run_cons_step H _ _ _ _ (ctrl_ldrOff ..) (step_ldrOff ..),
           run_cons_step H _ _ _ _ (ctrl_orr3 ..) (step_orr3 ..),
@@ -495,7 +495,7 @@ theorem memRange_run (H : Helpers) (lenP offP : Nat) (dst : Reg) (L0 L1 : String
       rs_simp
       try rw [hsl]
       by_cases hoh : off.l1 = 0 ∧ off.l2 = 0 ∧ off.l3 = 0
-      · rw [if_neg (by simpa [and_assoc] using ho.hi_zero.mpr hoh),
+      · rw [ite_eq_right (by simpa [and_assoc] using ho.hi_zero.mpr hoh),
             run_cons_step H _ _ _ _ (ctrl_ldrOff ..) (step_ldrOff ..),
             run_cons_step H _ _ _ _ (ctrl_adds ..) (step_adds ..), run_cons_bcsOog]
         rs_simp
@@ -504,10 +504,10 @@ theorem memRange_run (H : Helpers) (lenP offP : Nat) (dst : Reg) (L0 L1 : String
         rw [hcarry _ _ ho.b0 hl.b0]
         by_cases hc : 2 ^ 64 ≤ off.l0 + len.l0
         · have hE : memRangeEnd off len = none := by simp [memRangeEnd, hlh, hl0, hoh, hc]
-          refine ⟨fun _ => ⟨_, by rw [if_pos (by simpa using hc)]⟩, fun e he' => (by rw [hE] at he'; cases he')⟩
+          refine ⟨fun _ => ⟨_, by rw [ite_eq_left (by simpa using hc)]⟩, fun e he' => (by rw [hE] at he'; cases he')⟩
         · have hE : memRangeEnd off len = some (off.l0 + len.l0) := by
             simp [memRangeEnd, hlh, hl0, hoh, hc]
-          rw [if_neg (by simpa using hc), run_cons_bLbl]
+          rw [ite_eq_right (by simpa using hc), run_cons_bLbl]
           simp only [AsmRun.skipTo, hL, Bool.false_eq_true, ite_false, beq_self_eq_true, Bool.true_or,
             ite_true]
           rw [run_cons_label]
@@ -521,11 +521,11 @@ theorem memRange_run (H : Helpers) (lenP offP : Nat) (dst : Reg) (L0 L1 : String
           · intro r h14 h15 h16 h17 hdr; rs_simp; simp [h14, h15, h16, h17, hdr]
       · have hE : memRangeEnd off len = none := by
           simp [memRangeEnd, hlh, hl0]; intro a b c; exact (hoh ⟨a, b, c⟩).elim
-        refine ⟨fun _ => ⟨_, by rw [if_pos (by simpa [and_assoc] using fun h => hoh (ho.hi_zero.mp h))]⟩,
+        refine ⟨fun _ => ⟨_, by rw [ite_eq_left (by simpa [and_assoc] using fun h => hoh (ho.hi_zero.mp h))]⟩,
           fun e he' => (by rw [hE] at he'; cases he')⟩
   · have hE : memRangeEnd off len = none := by
-      simp only [memRangeEnd]; rw [if_pos (by simp only [not_and_or] at hlh; simpa using hlh)]
-    refine ⟨fun _ => ⟨_, by rw [if_pos (by simpa [and_assoc] using fun h => hlh (hl.hi_zero.mp h))]⟩,
+      simp only [memRangeEnd]; rw [ite_eq_left (by simp only [not_and_or] at hlh; simpa using hlh)]
+    refine ⟨fun _ => ⟨_, by rw [ite_eq_left (by simpa [and_assoc] using fun h => hlh (hl.hi_zero.mp h))]⟩,
       fun e he' => (by rw [hE] at he'; cases he')⟩
 
 /-! ## RETURN / REVERT: `memExpandIfLen` -/
@@ -594,12 +594,12 @@ theorem memExpandIfLen_sem (H : Helpers) (tag : String) (m : Mach) (s : RS) (v :
     have h22 : s1.regs .x22 = s.regs .x22 := h1r _ (by decide) (by decide) (by decide) (by decide) (by decide)
     by_cases he0 : e = 0
     · subst he0
-      rw [if_pos rfl, skipTo_4_memExpand, run_cons_label, run_nil]
+      rw [ite_eq_left rfl, skipTo_4_memExpand, run_cons_label, run_nil]
       left; refine ⟨_, rfl, ?_, ?_, ?_⟩
       · simp only [Op.denote, hE]; exact hoog
       · rs_simp; rw [h22, v.gas]; simp only [Op.denote, hE]
       · rs_simp; rw [h1m, v.ms]; simp only [Op.denote, hE]
-    · rw [if_neg he0]
+    · rw [ite_eq_right he0]
       have hmem : (s1.set .x17 (BitVec.ofNat 64 0)).mem = s.mem := by rs_simp; exact h1m
       have hcapN : (capAt (s1.set .x17 (BitVec.ofNat 64 0)).mem (s.regs .x20)).toNat = m.memCap := by
         rw [hmem, v.cap, toNat_ofNat64 _ (by have := v.capLt; omega)]
@@ -640,10 +640,10 @@ theorem memExpandIfLen_sem (H : Helpers) (tag : String) (m : Mach) (s : RS) (v :
           rw [h3x17]; rs_simp; simp
         simp only [lo_subFlags, h3x22, toNat_ofNat64 _ v.gasLt, h17']
         by_cases hg : m.gas < ecost (m.memSize / 32) (wordsOf (k + 1))
-        · rw [if_pos (by simpa using hg)]
+        · rw [ite_eq_left (by simpa using hg)]
           right; refine ⟨_, rfl, ?_⟩
           rw [hecost] at hg; simp [hc, hg]
-        · rw [if_neg (by simpa using hg), run_cons_label, run_nil]
+        · rw [ite_eq_right (by simpa using hg), run_cons_label, run_nil]
           left; refine ⟨_, rfl, ?_, ?_, ?_⟩
           · rw [hecost] at hg; simp [hc, hg, hoog]
           · rs_simp
@@ -652,13 +652,13 @@ theorem memExpandIfLen_sem (H : Helpers) (tag : String) (m : Mach) (s : RS) (v :
             rw [BitVec.toNat_sub_of_le (by rw [BitVec.le_def, toNat_ofNat64 _ v.gasLt, h17']; omega),
                 toNat_ofNat64 _ v.gasLt, h17']
             rw [hecost] at hg ⊢
-            simp only [hc, hg, if_false]
+            simp only [hc, hg, ite_false]
             rw [toNat_ofNat64 _ (by have := v.gasLt; omega)]
           · rs_simp
             rw [hecost] at hg
             apply BitVec.eq_of_toNat_eq
             rw [h3ms]
-            simp only [hc, hg, if_false]
+            simp only [hc, hg, ite_false]
             have := v.capLt; have := v.msLe
             rw [toNat_ofNat64]
             · unfold wordsOf; split <;> omega
