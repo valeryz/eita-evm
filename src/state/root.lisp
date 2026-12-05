@@ -321,11 +321,13 @@
 (defun snapshot-root (dir &key (threads (eita.state.snapshot:hardware-threads)) layers)
   "(values root-hex expected-hex n-accounts n-slots) for the snapshot at DIR, or with
    LAYERS (layer directories, oldest first) for the state of that stack over it (Lean
-   `view`): no merged snapshot is written."
+   `view`): no merged snapshot is written. Signals when a fence misplaces a sampled record
+   (`verify-fences`: the pass reads the base in order, the replay through its fences)."
   (let ((s (eita.state.snapshot:snap-open dir))
         (ls (reverse (mapcar #'eita.state.snapshot:snap-open layers))))   ; newest first
     (unwind-protect
-         (multiple-value-bind (root na ns) (snapshot-root-2 s ls (max 1 threads))
+         (multiple-value-bind (root na ns) (progn (mapc #'eita.state.snapshot:verify-fences (cons s ls))
+                                                  (snapshot-root-2 s ls (max 1 threads)))
            (unless (or ls (= ns (eita.state.snapshot:snap-n-slots s)))
              (error "~A: ~D storage records seen, manifest says ~D" dir ns (eita.state.snapshot:snap-n-slots s)))
            (values (eita.mpt:bytes->hex root) (manifest-root (or (first ls) s)) na ns))

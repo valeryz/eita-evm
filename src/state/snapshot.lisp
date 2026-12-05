@@ -44,9 +44,12 @@
 
 (declaim (inline put-be))
 (defun put-be (buf pos n width)
-  "Write the non-negative integer N as WIDTH big-endian bytes at BUF[POS]."
+  "Write the non-negative integer N as WIDTH big-endian bytes at BUF[POS] (signal when it
+   does not fit: a field is never truncated)."
   (declare (type (simple-array (unsigned-byte 8) (*)) buf) (type fixnum pos width)
            (optimize (speed 3) (safety 0)))
+  (unless (and (integerp n) (>= n 0) (<= (integer-length n) (* 8 width)))
+    (error "snapshot: ~A does not fit a ~D-byte field" n width))
   (if (typep n '(unsigned-byte 62))
       (let ((x n))
         (declare (type (unsigned-byte 62) x))
@@ -398,15 +401,23 @@
 ;;; record whose R bits there are >= p, so bucket p is [A[p], A[p+1]). A bucket of more
 ;;; than +fence-split+ records gets a node of its own, keyed by the bits after its
 ;;; records' common prefix: in storage.dat a big contract's slots (one address) are split
-;;; by the slot's bits. 4 bytes per 64..128 records (+fence-bucket+). The writer builds
-;;; its top level as it emits records and its kids from the records it just wrote, and
-;;; persists it (`write-fence-file`), so opening reads it (`read-fence-file`).
+;;; by the slot's bits. 4 bytes per 64..128 records (+fence-bucket+), 8 in a node whose
+;;; records reach 2^32 (*FENCE-U32-LIMIT*). The writer builds its top level as it emits
+;;; records and its kids from the records it just wrote, and persists it
+;;; (`write-fence-file`), so opening reads it (`read-fence-file`).
 
 (defconstant +fence-bucket+ 128 "The most records per bucket the fence aims at.")
 (defconstant +fence-split+ 512 "A bucket over this many records gets a node of its own.")
+(defvar *fence-u32-limit* (ash 1 32)
+  "A node's entries (record numbers up to its end) are u32 when its end is below this, else
+   u64. A variable so that the tests cross it with few records.")
+
+(deftype fence-vec () '(or (simple-array (unsigned-byte 32) (*)) (simple-array (unsigned-byte 64) (*))))
+(defun make-fence-vec (n wide) (make-array n :element-type (if wide '(unsigned-byte 64) '(unsigned-byte 32))))
+(defun fence-wide-p (a) (typep a '(simple-array (unsigned-byte 64) (*))))
 
 (defstruct (fence (:constructor %make-fence (a bit r)))
-  (a (make-array 0 :element-type '(unsigned-byte 32)) :type (simple-array (unsigned-byte 32) (*)))
+  (a (make-fence-vec 0 nil) :type fence-vec)
   (bit 0 :type fixnum) (r 0 :type fixnum)
   (kids nil))                           ; NIL, or bucket -> fence (a hash table)
 
@@ -429,7 +440,7 @@
    it, every +RELEASE-STEP+ bytes (a node's kids re-read their records and release them)."
   (declare (type fixnum recsize klen lo hi bit) (optimize (speed 3) (safety 0)))
   (let* ((r (fence-radix (- hi lo)))
-         (a (make-array (1+ (ash 1 r)) :element-type '(unsigned-byte 32)))
+         (a (make-fence-vec (1+ (ash 1 r)) (>= hi *fence-u32-limit*)))
          (f (%make-fence a bit r)) (p 0)
          (step (max 1 (floor +release-step+ recsize))) (done lo))
     (declare (type fixnum r p step done))
@@ -465,7 +476,6 @@
 (defun build-fence (m recsize klen count &optional release)
   "The fence of the COUNT records of the mapping M (NIL when there are none). RELEASE:
    drop M's pages behind the pass."
-  (when (>= count (ash 1 32)) (error "fence: ~D records (its indexes are 32-bit)" count))
   (and (plusp count)
        (progn (when release (advise-sequential m))
               (fence-node (mapping-sap m) recsize klen 0 count 0 (and release m)))))
@@ -512,6 +522,21 @@
   (let ((i (lower-bound m f count recsize key klen)))
     (declare (type fixnum i))
     (and (< i count) (zerop (cmp-key key (mapping-sap m) (+ +header+ (* i recsize)) klen)) i)))
+
+(defun verify-fences (s &optional (n 4096))
+  "Look up N records of each of S's tables (evenly spread, the first and the last among
+   them) by their keys through the fence, as every read does (`lower-bound`), and signal
+   unless each is found at its own index. The root pass reads the base's records in order,
+   so this is what checks the fences it is about to vouch for."
+  (dolist (table '(:accounts :storage) s)
+    (multiple-value-bind (m f count recsize klen) (table-of s table)
+      (let ((k (min n count)) (key (make-array klen :element-type '(unsigned-byte 8))))
+        (dotimes (j k)
+          (let ((i (if (= k 1) 0 (floor (* j (1- count)) (1- k)))))
+            (dotimes (b klen) (setf (aref key b) (sb-sys:sap-ref-8 (mapping-sap m) (+ +header+ (* i recsize) b))))
+            (let ((got (lower-bound m f count recsize key klen)))
+              (unless (= got i)
+                (error "~A: the ~(~A~) fence finds record ~D at ~D (a corrupt fence)" (snap-dir s) table i got)))))))))
 
 (defun snap-code (s codehash)
   "The code (a fresh octet vector) whose keccak is CODEHASH, or NIL."
@@ -879,7 +904,8 @@
 ;;; root first, each followed by its kids' subtrees in bucket order:
 ;;;   bit u32 · r u32 · nkids u32 · a[2^r + 1] u32 · nkids × (bucket u32 · offset u64)
 ;;; OFFSET: the kid's node, in bytes from the end of the header. No fence (an empty table):
-;;; no nodes.
+;;; no nodes. A node whose entries are u64 (`fence-node`: its records reach 2^32) has bit 31
+;;; of its r word set, and a[] is u64.
 
 (defun out-int (o n width)
   (out-room o width)
@@ -891,8 +917,10 @@
        (sort (loop for p being the hash-keys of (fence-kids f) using (hash-value k) collect (cons p k))
              #'< :key #'car)))
 
+(defun fence-entry-bytes (f) (if (fence-wide-p (fence-a f)) 8 4))
+
 (defun fence-node-bytes (f)
-  (+ 12 (* 4 (1+ (ash 1 (fence-r f)))) (* 12 (hash-table-count (or (fence-kids f) (make-hash-table))))))
+  (+ 12 (* (fence-entry-bytes f) (1+ (ash 1 (fence-r f)))) (* 12 (hash-table-count (or (fence-kids f) (make-hash-table))))))
 
 (defun fence-tree-bytes (f)
   (+ (fence-node-bytes f) (loop for (nil . k) in (fence-kid-list f) sum (fence-tree-bytes k))))
@@ -902,9 +930,10 @@
   (let ((o (make-out path)) (nodes 0))
     (labels ((emit (f at)
                (incf nodes)
-               (let ((kids (fence-kid-list f)) (a (fence-a f)))
-                 (out-int o (fence-bit f) 4) (out-int o (fence-r f) 4) (out-int o (length kids) 4)
-                 (dotimes (i (length a)) (out-int o (aref a i) 4))
+               (let ((kids (fence-kid-list f)) (a (fence-a f)) (w (fence-entry-bytes f)))
+                 (out-int o (fence-bit f) 4) (out-int o (+ (fence-r f) (if (= w 8) (ash 1 31) 0)) 4)
+                 (out-int o (length kids) 4)
+                 (dotimes (i (length a)) (out-int o (aref a i) w))
                  (let ((child (+ at (fence-node-bytes f))))
                    (dolist (pk kids)
                      (out-int o (car pk) 4) (out-int o child 8)
@@ -922,12 +951,12 @@
     (unwind-protect
          (let ((sap (mapping-sap m)))
            (labels ((node (at)
-                      (let* ((o (+ +header+ at))
-                             (r (sap-be sap (+ o 4) 4)) (nkids (sap-be sap (+ o 8) 4))
-                             (a (make-array (1+ (ash 1 r)) :element-type '(unsigned-byte 32)))
+                      (let* ((o (+ +header+ at)) (rw (sap-be sap (+ o 4) 4))
+                             (r (ldb (byte 31 0) rw)) (w (if (logbitp 31 rw) 8 4)) (nkids (sap-be sap (+ o 8) 4))
+                             (a (make-fence-vec (1+ (ash 1 r)) (= w 8)))
                              (f (%make-fence a (sap-be sap o 4) r)))
-                        (dotimes (i (length a)) (setf (aref a i) (sap-be sap (+ o 12 (* 4 i)) 4)))
-                        (let ((ko (+ o 12 (* 4 (length a)))))
+                        (dotimes (i (length a)) (setf (aref a i) (sap-be sap (+ o 12 (* w i)) w)))
+                        (let ((ko (+ o 12 (* w (length a)))))
                           (dotimes (k nkids f)
                             (setf (gethash (sap-be sap (+ ko (* 12 k)) 4)
                                            (or (fence-kids f) (setf (fence-kids f) (make-hash-table))))
@@ -946,11 +975,15 @@
 ;;; accounts a base holds, is its caller's. PARENT: a layer over block P (tombstones and the
 ;;; WIPED flag allowed). EXPECT (accounts slots): about how many records will come, which
 ;;; sizes the fences' top levels built during the pass; a low guess costs a re-read of the
-;;; records at the end. The fence is the same either way (`build-fence` over the files), so
-;;; the content hash does not depend on the guess.
+;;; records at the end, except that a table reaching 2^32 records under a guess below that
+;;; is an error (the pass's entries are u32). The fence is the same either way (`build-fence`
+;;; over the files), so the content hash does not depend on the guess.
 
-(defstruct (ffill (:constructor make-ffill (r &aux (a (make-array (1+ (ash 1 r)) :element-type '(unsigned-byte 32))))))
-  (r 0 :type fixnum) (a nil :type (simple-array (unsigned-byte 32) (*)))
+(defstruct (ffill (:constructor make-ffill (expect &aux (r (fence-radix expect))
+                                                        (a (make-fence-vec (1+ (ash 1 r)) (>= expect *fence-u32-limit*)))
+                                                        (cap (if (fence-wide-p a) most-positive-fixnum *fence-u32-limit*)))))
+  (r 0 :type fixnum) (a nil :type fence-vec)
+  (cap 0 :type fixnum)                  ; the record count its entries cannot hold
   (p 0 :type fixnum) (n 0 :type fixnum))
 
 (defun ffill-note (ff sap off klen)
@@ -958,6 +991,8 @@
   (declare (type fixnum off klen) (optimize (speed 3) (safety 0)))
   (let ((b (sap-bits sap off 0 (ffill-r ff) klen)) (a (ffill-a ff)) (n (ffill-n ff)))
     (declare (type fixnum b n))
+    (when (>= (1+ n) (ffill-cap ff))
+      (error "fence: record ~D, and the writer's estimate gave this table a u32 fence (EXPECT too low)" n))
     (loop while (<= (ffill-p ff) b) do (setf (aref a (ffill-p ff)) n) (incf (ffill-p ff)))
     (setf (ffill-n ff) (1+ n))))
 
@@ -969,7 +1004,7 @@
     (when (and (plusp n) (>= r (fence-radix n)))
       (loop while (<= (ffill-p ff) (ash 1 r)) do (setf (aref a (ffill-p ff)) n) (incf (ffill-p ff)))
       (let* ((rf (fence-radix n)) (sh (- r rf))
-             (b (make-array (1+ (ash 1 rf)) :element-type '(unsigned-byte 32))))
+             (b (make-fence-vec (1+ (ash 1 rf)) (>= n *fence-u32-limit*))))
         (dotimes (p (length b)) (setf (aref b p) (aref a (ash p sh))))
         (%make-fence b 0 rf)))))
 
@@ -984,7 +1019,7 @@
   (%make-writer :dir (pathname dir) :chain-id chain-id :block block :root root :parent parent
                 :accts (make-out (merge-pathnames "accounts.dat" (pathname dir)))
                 :slots (make-out (merge-pathnames "storage.dat" (pathname dir)))
-                :afill (make-ffill (fence-radix (first expect))) :sfill (make-ffill (fence-radix (second expect)))))
+                :afill (make-ffill (first expect)) :sfill (make-ffill (second expect))))
 
 (defun key-hex (buf pos n) (format nil "~{~(~2,'0X~)~}" (coerce (subseq buf pos (+ pos n)) 'list)))
 
