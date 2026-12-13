@@ -53,10 +53,11 @@ Byte order is big-endian throughout; keys compare by `memcmp`, which is then num
   anchors.sexp                 one line per verified anchor: (N expected computed ok composition)
   snap-B/                      a base
   layer-P-N/                   a layer: blocks P+1..N
-  frontier-N/                  the frontier at anchor N
-  .tmp-…/                      work in progress; removed at startup
+  frontiers/                   the frontiers; may be a symlink to a directory on another disk
+    frontier-N/                the frontier at anchor N (the two newest are kept)
+  .tmp-…/                      work in progress (frontiers/.tmp-… too); removed at startup
 
-snap-B/, layer-P-N/            frontier-N/
+snap-B/, layer-P-N/            frontiers/frontier-N/
   MANIFEST.sexp                  MANIFEST.sexp
   accounts.dat   accounts.fnc    accounts.frt
   storage.dat    storage.fnc     storage.dir   storage.frt
@@ -310,7 +311,7 @@ bucket's entry and its 15 siblings (512 B) share one page. Size per anchor: Ethe
 (`accounts.frt` 0.57 GB, `storage.frt` 2.75 GB, `roots.dat` 1.8 GB), Arc under 0.2 GB.
 
 **The full pass writes it today.** `eita check-root --emit-frontier DIR` (every anchor's check
-passes `<state>/frontier-N/`) writes the frontier from the same walk, with no extra read: each
+passes `<state>/frontiers/frontier-N/`) writes the frontier from the same walk, with no extra read: each
 trie's stack build hands over its frames' children at depth d−1 (Lean `build_emits_frontier`),
 and a trie is written only when the levels hashed from them give the root the pass computed
 (else a contract has no region, and is rebuilt whole). The account frontier needs D ≥ 2 (over
@@ -318,8 +319,10 @@ and a trie is written only when the levels hashed from them give the root the pa
 bound of n_c). Each file carries the header of §3 (tables 9 `accounts.frt`, 10 `storage.frt`,
 11 `storage.dir`, 12 `roots.dat`, 13 `roots.idx`, a u32 count per entry); integers are
 big-endian; a `storage.dir` offset is the region's position in `storage.frt`, header included;
-the manifest counts `:accounts :storage :regions :roots`. It is written to `.tmp-frontier-N/`,
-renamed into place only when the root matched, and the two newest frontiers are kept.
+the manifest counts `:accounts :storage :regions :roots`. It is written to `.tmp-frontier-N/`
+beside it, renamed into place only when the root matched, and the two newest frontiers are kept.
+`frontiers/` may be a symlink to a directory on another (faster) disk: the replay resolves it
+once per check, so staging, rename and pruning all happen on that disk.
 `frontier-read` (src/state/root.lisp) reads one back: every stored level against the one
 hashed from below, every region against its `roots.dat` root, `roots.idx`, and the root.
 
