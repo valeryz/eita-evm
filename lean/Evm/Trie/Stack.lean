@@ -17,13 +17,11 @@ and an offset in place of lists; `tests/snapshot-root.lisp` checks it against
 `trie-root` on random key sets.
 
 **Statement.** For distinct keys of one length, pushed in ascending order, the stack
-build yields the very RLP item `patricialise` returns (`build_eq_patricialise`), hence
-the same root (`rootBytes_eq`); and the root over keys with two or more distinct first
-nibbles is the branch of the per-nibble subtries built at depth 1 (`build_split`) — the
-parallel path of the checker. These are stated, not proved: `patricialise` is a
-`partial def`, opaque to the kernel, so nothing about it can be unfolded until the trie
-spec is made total (the same prerequisite `Trie/Frontier.lean` records for its
-decomposition and emission lemmas). The `sorry`s below are that visible gap. -/
+build yields the very RLP item `patricialise` returns (`build_eq_patricialise_at`, at any
+base depth), hence the same root (`Frontier.rootBytes_eq`); and the root over keys with two
+or more distinct first nibbles is the branch of the per-nibble subtries built at depth 1
+(`Frontier.build_split`) — the parallel path of the checker. `patricialise` is total, so the
+corollaries are proved; L1 itself, the frame invariant, is the one `sorry` here. -/
 
 namespace Evm.Trie.Stack
 open Evm Evm.Trie
@@ -150,30 +148,22 @@ def SortedKeys (base n : Nat) (items : List (List UInt8 × Bytes)) : Prop :=
   items.Pairwise (fun a b => a.1 < b.1) ∧
   (∀ a ∈ items, ∀ b ∈ items, a.1.take base = b.1.take base)
 
+/-- **L1, the stack build is `patricialise`** (at base `d`): for distinct nibble keys of one
+    length sharing their first `d` nibbles, pushed in ascending order, the depth-`d` build is
+    `patricialise` of the keys past `d`. `sorry`: the invariant of the open frames against
+    `patricialise`'s recursion is not yet proved; the three corollaries
+    (`build_eq_patricialise`, `Frontier.rootBytes_eq`, `Frontier.build_split`) are proved from it. -/
+theorem build_eq_patricialise_at (d n : Nat) (items : List (List UInt8 × Bytes))
+    (h : SortedKeys d n items) (hnib : ∀ kv ∈ items, ∀ x ∈ kv.1, x < 16) (hne : items ≠ []) :
+    build d items = some (patricialise (items.map fun kv => (kv.1.drop d, kv.2))) := by
+  sorry
+
 /-- **The stack build is `patricialise`.** -/
 theorem build_eq_patricialise (items : List (List UInt8 × Bytes)) (n : Nat)
-    (h : SortedKeys 0 n items) (hne : items ≠ []) :
+    (h : SortedKeys 0 n items) (hnib : ∀ kv ∈ items, ∀ x ∈ kv.1, x < 16) (hne : items ≠ []) :
     build 0 items = some (patricialise items) := by
-  sorry
-
-/-- The checker's root equals the spec's, for 32-byte keys in ascending order. -/
-theorem rootBytes_eq (items : List (Bytes × Bytes))
-    (hlen : ∀ kv ∈ items, kv.1.size = 32)
-    (hsorted : items.Pairwise (fun a b => a.1.toList < b.1.toList)) :
-    rootBytes items = Evm.Trie.rootBytes items := by
-  sorry
-
-/-- **The parallel path.** With two or more distinct first nibbles the root is a branch
-    whose child `i` is the subtrie, built at depth 1, of the keys starting with `i`. -/
-theorem build_split (items : List (List UInt8 × Bytes)) (n : Nat)
-    (h : SortedKeys 0 n items)
-    (hsplit : ∃ a ∈ items, ∃ b ∈ items, nib a.1 0 ≠ nib b.1 0) :
-    build 0 items =
-      some (.list ((List.range 16).map (fun i =>
-        match build 1 (items.filter fun kv => nib kv.1 0 = UInt8.ofNat i) with
-        | none      => emptyItem
-        | some node => nodeRef node) ++ [emptyItem])) := by
-  sorry
+  rw [build_eq_patricialise_at 0 n items h hnib hne]
+  simp
 
 /-! ## Executable checks
 

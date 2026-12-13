@@ -25,26 +25,20 @@ namespace Evm.Trie
 
 /-! ## Nibble manipulation -/
 
+/-- A byte's two nibbles, high then low. -/
+def nibblesOf (byte : UInt8) : List UInt8 := [byte >>> 4, byte &&& 0x0f]
+
 /-- Decompose a byte string into nibbles (high then low for each byte). -/
-def bytesToNibbles (b : Bytes) : List UInt8 := Id.run do
-  let mut out : List UInt8 := []
-  for i in [0:b.size] do
-    let byte := b.get! i
-    out := out ++ [byte >>> 4, byte &&& 0x0f]
-  pure out
+def bytesToNibbles (b : Bytes) : List UInt8 := b.data.toList.flatMap nibblesOf
+
+/-- Pack nibble pairs into bytes; a trailing odd nibble is dropped. -/
+def packList : List UInt8 → List UInt8
+  | hi :: lo :: tail => ((hi <<< 4) ||| lo) :: packList tail
+  | _ => []
 
 /-- Pack a sequence of nibbles (must be even length) into bytes,
     each byte taking two consecutive nibbles. -/
-def packNibbles (ns : List UInt8) : Bytes := Id.run do
-  let mut out : Bytes := ByteArray.empty
-  let mut rest := ns
-  while rest.length ≥ 2 do
-    match rest with
-    | hi :: lo :: tail =>
-      out := out.push ((hi <<< 4) ||| lo)
-      rest := tail
-    | _ => break
-  pure out
+def packNibbles (ns : List UInt8) : Bytes := ⟨(packList ns).toArray⟩
 
 /-- "Hex-prefix" / compact encoding of a nibble sequence for a node
     path. First nibble of the output encodes leaf-vs-extension and
@@ -58,63 +52,126 @@ def hexPrefix (path : List UInt8) (isLeaf : Bool) : Bytes :=
   else
     ByteArray.mk #[flag] ++ packNibbles path
 
-/-! ## Patricialise -/
+/-! ## Patricialise
 
-private partial def commonPrefix : List UInt8 → List UInt8 → List UInt8
+Total (L0): the recursion is on `msz`, the keys' lengths plus one each. Both recursive calls
+take `prefixed p items` for a non-empty `p` some key has, which strips at least one nibble
+from every key it keeps. -/
+
+/-- The longest common prefix of two keys. -/
+def commonPrefix : List UInt8 → List UInt8 → List UInt8
   | a :: as', b :: bs' => if a = b then a :: commonPrefix as' bs' else []
   | _, _ => []
 
-private partial def listCommonPrefix : List (List UInt8) → List UInt8
+/-- The longest common prefix of a list of keys (`[]` for none). -/
+def listCommonPrefix : List (List UInt8) → List UInt8
   | []                 => []
   | [xs]               => xs
   | xs :: ys :: rest   => listCommonPrefix (commonPrefix xs ys :: rest)
+termination_by ks => ks.length
 
-/-- Partition a list of (nibble-key, value) pairs by the first nibble.
-    Returns the 16 buckets (with the leading nibble dropped from each
-    key) plus a "value at this level" if any key is empty. -/
-private def partition16 (items : List (List UInt8 × Bytes)) :
-    Array (List (List UInt8 × Bytes)) × Bytes := Id.run do
-  let mut buckets : Array (List (List UInt8 × Bytes)) := Array.replicate 16 []
-  let mut terminal : Bytes := ByteArray.empty
-  for (k, v) in items do
-    match k with
-    | []        => terminal := v
-    | n :: rest =>
-      let idx := n.toNat
-      buckets := buckets.set! idx ((rest, v) :: buckets[idx]!)
-  pure (buckets, terminal)
+/-- The leaves under prefix `p`, in their order, with `p` stripped from their keys. -/
+def prefixed (p : List UInt8) (items : List (List UInt8 × Bytes)) : List (List UInt8 × Bytes) :=
+  items.filterMap fun kv => if p.isPrefixOf kv.1 then some (kv.1.drop p.length, kv.2) else none
 
-mutual
+/-- The value at a branch: the last leaf whose key ends there (`""` when none does). -/
+def terminal (items : List (List UInt8 × Bytes)) : Bytes :=
+  ((items.filter (·.1.isEmpty)).map (·.2)).getLastD Bytes.empty
+
+/-- The termination measure: every key's length plus one. -/
+def msz (items : List (List UInt8 × Bytes)) : Nat := (items.map fun kv => kv.1.length + 1).sum
+
+theorem msz_prefixed_lt {p : List UInt8} (hp : p ≠ []) :
+    ∀ {items : List (List UInt8 × Bytes)}, (∃ kv ∈ items, p.isPrefixOf kv.1) →
+      msz (prefixed p items) < msz items := by
+  have hle : ∀ (items : List (List UInt8 × Bytes)), msz (prefixed p items) ≤ msz items := by
+    intro items
+    induction items with
+    | nil => simp [prefixed, msz]
+    | cons kv rest ih =>
+      simp only [prefixed, msz, List.filterMap_cons] at ih ⊢
+      by_cases hk : p.isPrefixOf kv.1 = true
+      · simp only [hk, ite_true, List.map_cons, List.sum_cons, List.length_drop]; omega
+      · simp only [hk, Bool.false_eq_true, ite_false, List.map_cons, List.sum_cons]; omega
+  intro items h
+  induction items with
+  | nil => simp at h
+  | cons kv rest ih =>
+    simp only [prefixed, msz, List.filterMap_cons] at ih hle ⊢
+    have hl : p.length ≥ 1 := List.length_pos_iff.2 hp
+    by_cases hk : p.isPrefixOf kv.1 = true
+    · have := List.IsPrefix.length_le (List.isPrefixOf_iff_prefix.1 hk)
+      simp only [hk, ite_true, List.map_cons, List.sum_cons, List.length_drop]
+      have := hle rest; omega
+    · simp only [hk] at h ⊢
+      simp only [Bool.false_eq_true, ite_false, List.map_cons, List.sum_cons]
+      obtain ⟨kw, hkw, hp'⟩ := h
+      rcases List.mem_cons.1 hkw with e | hm
+      · subst e; exact absurd hp' hk
+      · have := ih ⟨kw, hm, hp'⟩; omega
+
+theorem commonPrefix_prefix : ∀ (a b : List UInt8), commonPrefix a b <+: a ∧ commonPrefix a b <+: b
+  | a :: as', b :: bs' => by
+    unfold commonPrefix
+    split
+    · rename_i h; subst h
+      have := commonPrefix_prefix as' bs'
+      exact ⟨List.cons_prefix_cons.2 ⟨rfl, this.1⟩, List.cons_prefix_cons.2 ⟨rfl, this.2⟩⟩
+    · exact ⟨List.nil_prefix, List.nil_prefix⟩
+  | [], _ => by simp [commonPrefix]
+  | _ :: _, [] => by simp [commonPrefix]
+
+/-- The common prefix is a prefix of every key. -/
+theorem listCommonPrefix_prefix : ∀ (ks : List (List UInt8)), ∀ k ∈ ks, listCommonPrefix ks <+: k
+  | [], _, h => by simp at h
+  | [xs], k, h => by simp at h; subst h; simp [listCommonPrefix]
+  | xs :: ys :: rest, k, h => by
+    unfold listCommonPrefix
+    have ih := listCommonPrefix_prefix (commonPrefix xs ys :: rest)
+    have hc := commonPrefix_prefix xs ys
+    rcases List.mem_cons.1 h with e | h
+    · subst e; exact (ih _ List.mem_cons_self).trans hc.1
+    · rcases List.mem_cons.1 h with e | h
+      · subst e; exact (ih _ List.mem_cons_self).trans hc.2
+      · exact ih k (List.mem_cons_of_mem _ h)
+termination_by ks => ks.length
 
 /-- Wrap a node as it should appear in its parent: inline if its RLP
     encoding is < 32 bytes, else as a 32-byte keccak hash. -/
-partial def nodeRef (node : Evm.Rlp.Item) : Evm.Rlp.Item :=
+def nodeRef (node : Evm.Rlp.Item) : Evm.Rlp.Item :=
   let enc := Evm.Rlp.encode node
   if enc.size < 32 then node
   else .bytes (Evm.Crypto.keccak256Bytes enc)
 
-/-- Build the root node for the given (nibble-key, value) pairs. -/
-partial def patricialise (items : List (List UInt8 × Bytes)) : Evm.Rlp.Item :=
+/-- Build the root node for the given (nibble-key, value) pairs. The branch's child `i` is
+    the trie of the keys under nibble `i` (`prefixed [i]`); keys are expected distinct (on a
+    duplicate key, the last leaf wins). -/
+def patricialise (items : List (List UInt8 × Bytes)) : Evm.Rlp.Item :=
   match items with
   | [] => .bytes Evm.Bytes.empty
   | [(k, v)] =>
     .list [.bytes (hexPrefix k true), .bytes v]
-  | _ =>
-    let keys := items.map Prod.fst
-    let common := listCommonPrefix keys
-    if common.length > 0 then
-      let stripped := items.map fun (k, v) => (k.drop common.length, v)
-      let sub := patricialise stripped
-      .list [.bytes (hexPrefix common false), nodeRef sub]
+  | kv :: kw :: rest =>
+    let common := listCommonPrefix ((kv :: kw :: rest).map Prod.fst)
+    if hc : common.length > 0 then
+      .list [.bytes (hexPrefix common false), nodeRef (patricialise (prefixed common (kv :: kw :: rest)))]
     else
-      let (buckets, terminal) := partition16 items
       let children : List Evm.Rlp.Item := (List.range 16).map fun i =>
-        let bucket := buckets[i]!
-        if bucket.isEmpty then .bytes Evm.Bytes.empty
+        let bucket := prefixed [UInt8.ofNat i] (kv :: kw :: rest)
+        if hb : bucket = [] then .bytes Evm.Bytes.empty
         else nodeRef (patricialise bucket)
-      .list (children ++ [.bytes terminal])
-
-end
+      .list (children ++ [.bytes (terminal (kv :: kw :: rest))])
+termination_by msz items
+decreasing_by
+  · apply msz_prefixed_lt (List.ne_nil_of_length_pos hc)
+    refine ⟨kv, List.mem_cons_self, ?_⟩
+    exact List.isPrefixOf_iff_prefix.2
+      (listCommonPrefix_prefix _ kv.1 (by simp))
+  · apply msz_prefixed_lt (by simp)
+    obtain ⟨kx, hkx⟩ := List.exists_mem_of_ne_nil _ hb
+    obtain ⟨ky, hky, e⟩ := List.mem_filterMap.1 hkx
+    refine ⟨ky, hky, ?_⟩
+    cases h : ([UInt8.ofNat i].isPrefixOf ky.1) <;> simp_all
 
 /-! ## Root -/
 
