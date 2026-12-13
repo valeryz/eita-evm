@@ -52,7 +52,7 @@ files, not here:
   the header at anchors (`src/state/root.lisp`). Between anchors, the header gate is the
   check. Specified, not yet built: a per-block root from snapshot v2's frontier
   ([state-snapshot-format.md](state-snapshot-format.md)); its Lisp-to-Lean gap is the
-  stated `layered_frontier_root_eq` ([trusted-surface.md](trusted-surface.md#the-per-block-state-root-snapshot-v2-specified)).
+  hand mirror of the proved `layered_frontier_root_eq` ([trusted-surface.md](trusted-surface.md#the-per-block-state-root-snapshot-v2-specified)).
 - **Conformance.** The ethereum/tests BlockchainTests battery on the threaded interpreter; results, skips and expected failures with their reasons
   in [`docs/testing.md`](testing.md). A sample runs in CI.
 

@@ -159,12 +159,10 @@ are checked by `keccak(rlp(header)) = parentHash` back from the trusted header.
 decoder is therefore harmless. The structural heart is `walk` over `patricialise items` =
 `find? items`.
 
-**Prerequisite: total RLP and trie (§6).** `Rlp.encode`, `Rlp.decodeAt`, `Trie.patricialise` and `Trie.nodeRef` are
-`partial def`s, which makes them opaque to the kernel. They must be made total, and
-`decode (encode i) = some i` must be proved. This is the same prerequisite that
-`Trie/Stack.lean` (the `sorry`s of `build_eq_patricialise`) and `Trie/Frontier.lean`
-(`patricialise_assemble`, `build_emits_frontier`) already record, so one piece of work pays for all of
-them.
+**Prerequisite: total RLP (§6).** `Trie.patricialise` and `Trie.nodeRef` are total (the
+incremental root check's L0, which proved `Trie/Frontier.lean`'s decomposition). `Rlp.encode` and
+`Rlp.decodeAt` are still `partial def`s, opaque to the kernel: they must be made total, and
+`decode (encode i) = some i` must be proved.
 
 ### 2.2 (b) Witness sufficiency
 

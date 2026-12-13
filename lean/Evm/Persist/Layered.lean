@@ -136,6 +136,27 @@ theorem compose_run_view (hi run lo : List (Delta A S F)) (s : State A S F) :
   rw [applyAll_append, applyAll, applyAll_composeAll, List.append_assoc, applyAll_append,
     applyAll_append]
 
+/-- An incremental root check's dirty set (the keys of the layers above a verified anchor):
+    an account no layer mentions reads as it did at the anchor. -/
+theorem applyAll_untouched_acct (ds : List (Delta A S F)) (s : State A S F) (a : A)
+    (h : ∀ d ∈ ds, d.acct a = none) : (applyAll ds s).acct a = s.acct a := by
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    simp only [applyAll, apply, h d List.mem_cons_self, Option.getD_none]
+    exact ih fun d' hd => h d' (List.mem_cons_of_mem _ hd)
+
+/-- A slot no layer sets, of an account no layer wipes, reads as it did at the anchor. -/
+theorem applyAll_untouched_slot (ds : List (Delta A S F)) (s : State A S F) (a : A) (k : S)
+    (h : ∀ d ∈ ds, d.slot a k = none ∧ d.wiped a = false) :
+    (applyAll ds s).slot a k = s.slot a k := by
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    obtain ⟨h1, h2⟩ := h d List.mem_cons_self
+    simp only [applyAll, apply, h1, h2, Bool.false_eq_true, ite_false]
+    exact ih fun d' hd => h d' (List.mem_cons_of_mem _ hd)
+
 /-- The reader's account lookup (`stack-account`): the newest layer that mentions the
     address decides, else the base. -/
 def lookupAcct : List (Delta A S F) → State A S F → A → Option F
