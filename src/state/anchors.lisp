@@ -303,7 +303,7 @@
     (ignore-errors (delete-file p)))
   ;; a snapshot or layer directory never renamed into place, or one moved aside, is one a
   ;; crash interrupted: never a resume point
-  (dolist (p (loop for pat in '(".tmp-snap-*/" ".old-snap-*/" ".tmp-layer-*/" ".old-layer-*/")
+  (dolist (p (loop for pat in '(".tmp-snap-*/" ".old-snap-*/" ".tmp-layer-*/" ".old-layer-*/" ".tmp-frontier-*/" ".old-frontier-*/")
                    append (directory (merge-pathnames pat (state-dir)))))
     (format t "~&[anchor] removing interrupted ~A~%" (namestring p))
     (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring p))) :search t)))
@@ -332,16 +332,18 @@
       (values "/usr/bin/ionice" (append (list "-c2" "-n7" "/usr/bin/nice" "-n" "10") argv))
       (values (first argv) (rest argv))))
 
-(defun snapshot-root-proc (dirs out)
+(defun snapshot-root-proc (dirs out frontier)
   "`eita check-root` (state/root.lisp) over DIRS (a base, then layers oldest first), in the
-   background. The checker exits when this process does (--parent), and its output files
-   are fresh inodes: a checker left from a previous life of the replay can write to neither."
+   background, writing the stack's frontier to FRONTIER (published on MATCH only). The checker
+   exits when this process does (--parent), and its output files are fresh inodes: a checker
+   left from a previous life of the replay can write to neither."
   (ignore-errors (delete-file out))
   (ignore-errors (delete-file (concatenate 'string out ".err")))
   (multiple-value-bind (program args)
       (root-check-command (append (list (root-check-executable)
                                         "--dynamic-space-size" (root-check-heap-mb) "--end-runtime-options"
-                                        "check-root" "--parent" (princ-to-string (sb-posix:getpid)))
+                                        "check-root" "--parent" (princ-to-string (sb-posix:getpid))
+                                        "--emit-frontier" frontier)
                                   dirs (list (princ-to-string (root-check-threads)))))
     (sb-ext:run-program program args
                       :search t :output out :if-output-exists :supersede :wait nil
@@ -351,7 +353,9 @@
 (defun spawn-root-check! (n expected-hex comps kind)
   (let ((out (namestring (root-out-path n))))
     (setf *pending-root*
-          (list n expected-hex (snapshot-root-proc (composition-dirs comps) out) out comps kind (get-universal-time)))
+          (list n expected-hex (snapshot-root-proc (composition-dirs comps) out
+                                                   (namestring (merge-pathnames (format nil "frontier-~D/" n) (snapshot-dir))))
+                out comps kind (get-universal-time)))
     (format t "~&[anchor] block ~D: root check of ~A running in the background~%" n
             (eita.state.snapshot:composition-string comps))
     (force-output)))
