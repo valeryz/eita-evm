@@ -157,7 +157,7 @@
    the root-gated import of another client's state (`eita import-reth`).")
   (:use #:cl #:cffi)
   (:export
-           #:assemble #:dense-above-p #:frontier-subref #:import-main #:import-reth #:main
+           #:assemble #:dense-above-p #:frontier-read #:frontier-subref #:import-main #:import-reth #:main
            #:make-stack-trie #:snapshot-root
            #:st-finish #:st-push #:st-reset #:st-root-bytes))
 

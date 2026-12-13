@@ -1188,7 +1188,7 @@
   (view-map-storage-h layers base hkey (lambda (k v) (declare (ignore k v)) (return-from view-has-storage-h t)))
   nil)
 
-(defun compose-accounts-2 (layers base lo hi slot-fn acct-fn &key keep-zero release)
+(defun compose-accounts-2 (layers base lo hi slot-fn acct-fn &key keep-zero release slots-fn)
   "The one pass over a version 2 stack, LAYERS (snaps, newest first) over BASE (or NIL),
    for the accounts whose hashed key is in [LO, HI) (32 octets; NIL: unbounded), in key
    order: per account any source holds, first its slots composed over their sources
@@ -1197,7 +1197,9 @@
    (ACCT-FN sap off nslots wiped): the newest record of the account, the count of slots
    passed to SLOT-FN, and whether a composed layer wiped the account. BASE's slots are read
    by a cursor (they come in the accounts' order, S5 checked), the layers' through their
-   fences. RELEASE: drop BASE's pages behind the cursors (a scan of the whole file)."
+   fences. RELEASE: drop BASE's pages behind the cursors (a scan of the whole file).
+   SLOTS-FN (n): before an account's slots, N the records its sources hold for it (an upper
+   bound of the count to come: the frontier writer sizes the storage trie's depth by it)."
   (multiple-value-bind (blo bhi)
       (flet ((k64 (k) (and k (concatenate '(simple-array (unsigned-byte 8) (*)) k (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))))
         (values (k64 lo) (k64 hi)))
@@ -1222,7 +1224,8 @@
                             (let ((rs (slot-runs layers nil hkey slo shi)))
                               (if (or (some #'run-stop rs) (= bj bi)) rs
                                   (append rs (list (make-run bsap bi bj +slot-rec-2+ 64)))))))
-                    (n (compose-range runs slot-fn :drop-zero (and (not keep-zero) 64))))
+                    (n (progn (when slots-fn (funcall slots-fn (reduce #'+ runs :key (lambda (r) (- (run-j r) (run-i r))))))
+                              (compose-range runs slot-fn :drop-zero (and (not keep-zero) 64)))))
                (setf bi bj)
                (when (and release (>= (- (+ +header+ (* bi +slot-rec-2+)) srel) +release-step+))
                  (release-range (snap-slot-map base) srel (setf srel (+ +header+ (* bi +slot-rec-2+)))))

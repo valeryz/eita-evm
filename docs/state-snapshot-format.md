@@ -309,6 +309,20 @@ Bottom level first keeps every level of 8 KiB or more page-aligned without paddi
 bucket's entry and its 15 siblings (512 B) share one page. Size per anchor: Ethereum 5.15 GB
 (`accounts.frt` 0.57 GB, `storage.frt` 2.75 GB, `roots.dat` 1.8 GB), Arc under 0.2 GB.
 
+**The full pass writes it today.** `eita check-root --emit-frontier DIR` (every anchor's check
+passes `<state>/frontier-N/`) writes the frontier from the same walk, with no extra read: each
+trie's stack build hands over its frames' children at depth d−1 (Lean `build_emits_frontier`),
+and a trie is written only when the levels hashed from them give the root the pass computed
+(else a contract has no region, and is rebuilt whole). The account frontier needs D ≥ 2 (over
+2,048 accounts); a contract's d comes from the count of its records in the stack (an upper
+bound of n_c). Each file carries the header of §3 (tables 9 `accounts.frt`, 10 `storage.frt`,
+11 `storage.dir`, 12 `roots.dat`, 13 `roots.idx`, a u32 count per entry); integers are
+big-endian; a `storage.dir` offset is the region's position in `storage.frt`, header included;
+the manifest counts `:accounts :storage :regions :roots`. It is written to `.tmp-frontier-N/`,
+renamed into place only when the root matched, and the two newest frontiers are kept.
+`frontier-read` (src/state/root.lisp) reads one back: every stored level against the one
+hashed from below, every region against its `roots.dat` root, `roots.idx`, and the root.
+
 The root worker writes `frontier-N/` (at every anchor; a full pass is to write the first) and is
 its only reader; execution never reads it. Major compaction checks it entry by entry at its
 base block (§9); a resume self-checks its dense levels against the root (§10).
