@@ -318,7 +318,7 @@
     (ignore-errors (delete-file p)))
   ;; a snapshot or layer directory never renamed into place, or one moved aside, is one a
   ;; crash interrupted: never a resume point
-  (dolist (p (loop for pat in '(".tmp-snap-*/" ".old-snap-*/" ".tmp-layer-*/" ".old-layer-*/" ".tmp-frontier-*/" ".old-frontier-*/")
+  (dolist (p (loop for pat in '(".tmp-snap-*/" ".old-snap-*/" ".tmp-layer-*/" ".old-layer-*/" "frontiers/.tmp-frontier-*/" "frontiers/.old-frontier-*/")
                    append (directory (merge-pathnames pat (state-dir)))))
     (format t "~&[anchor] removing interrupted ~A~%" (namestring p))
     (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring p))) :search t)))
@@ -365,11 +365,18 @@
                       ;; stderr beside the verdict: a checker that dies says why (state-N.rootout.err)
                       :error (concatenate 'string (namestring out) ".err") :if-error-exists :supersede)))
 
+(defun frontiers-dir ()
+  "<state>/frontiers/, where every frontier is staged (.tmp-frontier-N/), published
+   (frontier-N/) and pruned. A deployment may make it a symlink to a directory on another
+   disk; it is resolved here, so all of these sit in the one directory the link names and the
+   publishing rename stays within one filesystem."
+  (truename (ensure-directories-exist (merge-pathnames "frontiers/" (snapshot-dir)))))
+
 (defun spawn-root-check! (n expected-hex comps kind)
   (let ((out (namestring (root-out-path n))))
     (setf *pending-root*
           (list n expected-hex (snapshot-root-proc (composition-dirs comps) out
-                                                   (namestring (merge-pathnames (format nil "frontier-~D/" n) (snapshot-dir))))
+                                                   (namestring (merge-pathnames (format nil "frontier-~D/" n) (frontiers-dir))))
                 out comps kind (get-universal-time)))
     (format t "~&[anchor] block ~D: root check of ~A running in the background~%" n
             (eita.state.snapshot:composition-string comps))
