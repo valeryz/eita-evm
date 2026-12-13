@@ -201,7 +201,8 @@
 ;;; EITA_RETAIN_EVERY=K the first verified stack anchor of every K-block bucket is kept
 ;;; outside the GC's view: <state>/retained/<N>/ holds hard links to its components (immutable
 ;;; once published: no bytes copied while the originals live; a base the GC drops stays as
-;;; the retained copy), its anchors.sexp line, and the observer's part (the fact log's shard
+;;; the retained copy; a component on another disk is linked into a retained/<N>/ beside it
+;;; and symlinked from here), its anchors.sexp line, and the observer's part (the fact log's shard
 ;;; files at N). A resume from it: link it into a fresh state dir, EITA_RESUME_FROM=N. Never
 ;;; deleted automatically. Arc's anchor at 28.05M is 9.4 GB (base 8.7 + layers 0.7), shared
 ;;; with every point over the same base.
@@ -218,11 +219,25 @@
         (let ((tmp (sub root (format nil "~D.tmp" n))))
           (when (probe-file tmp) (sb-ext:delete-directory tmp :recursive t))   ; a crash's leftover
           (dolist (c comps)              ; a link per file of each component (a snap-/layer- dir)
-            (let* ((src (eita.state.snapshot:component-path (snapshot-dir) c))
-                   (dst (sub tmp (car (last (pathname-directory src))))))
+            (let* ((src (truename (eita.state.snapshot:component-path (snapshot-dir) c)))
+                   (name (car (last (pathname-directory src))))
+                   ;; a component on another filesystem (e.g. a base symlinked into the state dir
+                   ;; from another disk) cannot be hard-linked here: its links go
+                   ;; into a retained/N/ beside it, on its own disk, and this one points there
+                   (far (/= (sb-posix:stat-dev (sb-posix:stat (namestring src)))
+                            (sb-posix:stat-dev (sb-posix:stat (namestring (ensure-directories-exist root))))))
+                   (dst (if far
+                            (sub (sub (sub (make-pathname :directory (butlast (pathname-directory src)) :defaults src) "retained")
+                                      (princ-to-string n))
+                                 name)
+                            (sub tmp name))))
+              (when (and far (probe-file dst)) (sb-ext:delete-directory dst :recursive t))   ; a crash's leftover
               (ensure-directories-exist dst)
               (dolist (f (directory (merge-pathnames "*.*" src)))
-                (sb-posix:link (namestring f) (namestring (merge-pathnames (file-namestring f) dst))))))
+                (sb-posix:link (namestring f) (namestring (merge-pathnames (file-namestring f) dst))))
+              (when far
+                (ensure-directories-exist tmp)
+                (sb-posix:symlink (string-right-trim "/" (namestring dst)) (string-right-trim "/" (namestring (sub tmp name)))))))
           (with-open-file (a (merge-pathnames "anchors.sexp" tmp) :direction :output :if-exists :supersede)
             (let ((*print-pretty* nil)) (prin1 record a) (terpri a)))
           (eita.evm::observe retain n tmp)
