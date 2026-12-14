@@ -6,6 +6,8 @@
 ;;;;
 ;;;;   identity      name id genesis-path banner rpc-url cache-dir
 ;;;;   tip           reorg-depth (blocks a reorg may undo; 0: final at once)  — snapshot-world.lisp
+;;;;   root check    root-check (:full; :shadow, the incremental pass beside the full one;
+;;;;                 :incremental, the full pass only where it cannot decide) — anchors.lisp
 ;;;   lazy state    prestate-overlay (pre-block state from debug traces, one fetch per block)
 ;;;;   per block     fork-ord (n ts → the fork of a block, when the chain has a schedule: the
 ;;;;                 Engine API checks a payload's method version by it) block-setup (fork
@@ -40,7 +42,7 @@
 
 (defstruct chain-spec
   (name "Ethereum") (id 1) genesis-path (banner "") rpc-url cache-dir prestate-overlay
-  (reorg-depth 64)
+  (reorg-depth 64) (root-check :full)
   fork-ord block-setup run-tx tx-prewarm upfront-extra fee pre-block post-block system-rule
   header-foreign observe-kinds
   precompile-p precompile-run frame-init frame-init-log selfdestruct p256verify)

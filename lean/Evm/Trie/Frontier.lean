@@ -33,9 +33,14 @@ This file is that algorithm's specification, written against `Evm.Trie.patricial
 * **L4, two levels** (`stateRoot_two_levels`): the world-state root is the account trie
   over leaves carrying their storage tries' roots, in any order of distinct hashed keys
   (`patricialise_perm`, `rootBytes_perm`). **Proved.**
-* **R, the refinement gap** (`layered_frontier_root_eq`): the worker's two-level step,
-  over the leaves the layered store composes (`Persist.Layered.viewRange_slot`/`_acct`, F3),
-  yields the fork's `stateRootBytes` of the composed state. **Proved**, assuming `Keccak32`.
+* **P2, the step from the layers' keys** (`frontierOK_step_agree`, `Trie1.root_step_agree`,
+  `Trie1.root_rebuild`, `rootN_agree`): the anchors' incremental check steps over the keys of
+  the layers above a verified anchor, the leaves agreeing outside them (`AgreeOutside`, from
+  `Persist.Layered.applyAll_untouched_*`); a trie rebuilt whole keeps its root. **Proved.**
+* **R, the refinement gap** (`layered_frontier_root_eq`): the check's two-level step
+  (`Worker.step`), over the leaves the layered store composes (`Persist.Layered.viewRange_slot`/
+  `_acct`, F3), yields the fork's `stateRootBytes` of the composed state. **Proved**, assuming
+  `Keccak32`.
 * The stack build's corollaries `rootBytes_eq` and `build_split` are proved from
   `Stack.build_eq_patricialise_at` (L1).
 
@@ -49,8 +54,8 @@ every recomputed dense branch, 32-byte references, and the resume self-check.
 `src/state/root.lisp` mirrors F0 one to one (`frontier-subref` = `subRef`, `dense-above-p` =
 `DenseAbove`, `assemble` = `assemble` over `refAt`), as it mirrors `Trie.Stack`;
 `tests/frontier.lisp` checks them against `eita.mpt:trie-root`, over random tries and over a
-v2 snapshot's key ranges as blocks of writes arrive (the clean prefixes kept, F2). The root
-worker (specified, not yet written) adds the per-bucket rebuild, `buildFrontier`'s runs. -/
+v2 snapshot's key ranges as blocks of writes arrive (the clean prefixes kept, F2), and the
+incremental check (`incremental-root`, `Worker.step`) against the full pass over stacks. -/
 
 namespace Evm.Trie.Frontier
 open Evm Evm.Trie Evm.Trie.Stack
@@ -941,6 +946,113 @@ theorem stateRoot_two_levels (σ : State) (slots : Address → List (Bytes × By
 
 end TwoLevels
 
+/-! ## P2 — the step from the layers' keys
+
+The anchors' incremental check (`eita check-root --from`, root.lisp `incremental-root`) does
+not see a block's writes: it sees the keys of the layers above a verified anchor, and the
+post-state's leaves. `Persist.Layered.applyAll_untouched_acct`/`_slot`: a key no such layer
+holds reads as at the anchor. So its step is `stepFrontier F post D` with `D` those keys (their
+values unused), and what it rests on is that the leaves agree outside them (`AgreeOutside`),
+not that the post-state is `update pre D` (an unsorted list): F2 and `Trie1.root_step` again,
+up to the order of distinct keys (`patricialise_perm`). -/
+
+/-- The leaves `pre` and `post` agree outside the keys `D` names: the dirty set is sound. -/
+def AgreeOutside (D : Writes) (pre post : Items) : Prop :=
+  ∀ kv : List UInt8 × Bytes, written D kv.1 = false → (kv ∈ pre ↔ kv ∈ post)
+
+theorem nodup_of_keys {l : Items} (h : (l.map (·.1)).Nodup) : l.Nodup :=
+  List.Pairwise.of_map (·.1) (fun _ _ h e => h (by rw [e])) h
+
+/-- A clean prefix has the same leaves, up to order. -/
+theorem prefixed_perm_agree {p : List UInt8} {D : Writes} {pre post : Items}
+    (hpre : (pre.map (·.1)).Nodup) (hpost : (post.map (·.1)).Nodup)
+    (hag : AgreeOutside D pre post) (hclean : dirty D p = false) :
+    (prefixed p pre).Perm (prefixed p post) := by
+  have hw : ∀ k : List UInt8, p <+: k → written D k = false := by
+    intro k hk
+    simp only [dirty, List.any_eq_false] at hclean
+    simp only [written, List.any_eq_false, beq_iff_eq]
+    intro w hwD hwk
+    exact hclean w hwD (by rw [hwk]; simpa using hk)
+  refine (List.perm_ext_iff_of_nodup (nodup_of_keys (nodup_prefixed hpre)) (nodup_of_keys (nodup_prefixed hpost))).2 ?_
+  intro y
+  constructor
+  · intro hy
+    obtain ⟨kv, hkv, hp, rfl⟩ := of_mem_prefixed hy
+    exact mem_prefixed ((hag kv (hw _ hp)).1 hkv) hp
+  · intro hy
+    obtain ⟨kv, hkv, hp, rfl⟩ := of_mem_prefixed hy
+    exact mem_prefixed ((hag kv (hw _ hp)).2 hkv) hp
+
+/-- **F1 from the layers.** A clean prefix keeps its reference. -/
+theorem subRef_agree {p : List UInt8} {D : Writes} {pre post : Items}
+    (hpre : (pre.map (·.1)).Nodup) (hpost : (post.map (·.1)).Nodup)
+    (hag : AgreeOutside D pre post) (hclean : dirty D p = false) :
+    subRef p pre = subRef p post := by
+  have hperm := prefixed_perm_agree hpre hpost hag hclean
+  unfold subRef
+  by_cases h : prefixed p pre = []
+  · rw [h] at hperm; rw [h, hperm.nil_eq.symm]
+  · have h' : prefixed p post ≠ [] := fun e => h (by rw [e] at hperm; exact hperm.eq_nil)
+    simp only [h, h', ↓reduceIte]; rw [patricialise_perm _ _ hperm (nodup_prefixed hpre)]
+
+/-- **F2 from the layers.** -/
+theorem frontierOK_step_agree {d : Nat} {F : List UInt8 → Rlp.Item} {D : Writes} {pre post : Items}
+    (hF : FrontierOK d F pre) (hpre : (pre.map (·.1)).Nodup) (hpost : (post.map (·.1)).Nodup)
+    (hag : AgreeOutside D pre post) : FrontierOK d (stepFrontier F post D) post := by
+  intro p hp
+  unfold stepFrontier
+  cases hd : dirty D p
+  · simp only [Bool.false_eq_true, ite_false]; rw [hF p hp, subRef_agree hpre hpost hag hd]
+  · rfl
+
+/-- An untouched trie keeps its root (the check reads it from `roots.dat`). -/
+theorem rootN_agree {pre post : Items} (hpre : (pre.map (·.1)).Nodup) (hpost : (post.map (·.1)).Nodup)
+    (hag : AgreeOutside [] pre post) : rootN pre = rootN post := by
+  have hperm : pre.Perm post :=
+    (List.perm_ext_iff_of_nodup (nodup_of_keys hpre) (nodup_of_keys hpost)).2 fun kv => hag kv (by simp [written])
+  unfold rootN
+  rw [patricialise_perm _ _ hperm hpre]
+  by_cases h : pre = []
+  · rw [h] at hperm; rw [h, hperm.nil_eq.symm]
+  · have h' : post ≠ [] := fun e => h (by rw [e] at hperm; exact hperm.eq_nil)
+    simp [List.isEmpty_iff, h, h']
+
+/-- **One trie's incremental root from the layers' keys** is the root of its post-state. -/
+theorem Trie1.root_step_agree (hk : Keccak32) (t : Trie1) (n : Nat) (pre post : Items) (D : Writes)
+    (hF : FrontierOK t.d t.F pre) (hpre : (pre.map (·.1)).Nodup) (hwf : WellFormed n post)
+    (hdn : t.d ≤ n) (hag : AgreeOutside D pre post) :
+    (t.step post D).root post = rootN post := by
+  unfold Trie1.root Trie1.step
+  simp only
+  split
+  · rename_i h
+    obtain ⟨hd0, hne, hdense⟩ := h
+    rw [assemble_congr (F := fun p => subRef p post) (Nat.pos_of_ne_zero hd0)
+        (frontierOK_step_agree hF hpre hwf.2 hag),
+      ← patricialise_assemble hk t.d n _ hwf (Nat.pos_of_ne_zero hd0) hdn hne hdense]
+    cases post with
+    | nil => exact absurd rfl hne
+    | cons _ _ => rfl
+  · rfl
+
+/-- A trie rebuilt whole (no region, a WIPED contract, or not dense), and given a frontier at
+    depth `d` (the stack build's capture, L1′). -/
+def Trie1.rebuild (d : Nat) (post : Items) : Trie1 := ⟨d, fun p => subRef p post⟩
+
+theorem Trie1.root_rebuild (hk : Keccak32) (d n : Nat) (post : Items) (hwf : WellFormed n post)
+    (hdn : d ≤ n) : (Trie1.rebuild d post).root post = rootN post := by
+  unfold Trie1.root Trie1.rebuild
+  simp only
+  split
+  · rename_i h
+    obtain ⟨hd0, hne, hdense⟩ := h
+    rw [← patricialise_assemble hk d n _ hwf (Nat.pos_of_ne_zero hd0) hdn hne hdense]
+    cases post with
+    | nil => exact absurd rfl hne
+    | cons _ _ => rfl
+  · rfl
+
 /-! ## R — the worker's two levels over the layered store (the refinement gap) -/
 
 /-- The root worker's state (`docs/state-snapshot-format.md`, "The frontier"): the account
@@ -964,15 +1076,18 @@ def Worker.OK (W : Worker) (L : Leaves) : Prop :=
   FrontierOK W.acct.d W.acct.F (L.accts W.roots) ∧
   ∀ c, FrontierOK (W.sto c).d (W.sto c).F (L.slots c) ∧ W.roots c = rootN (L.slots c)
 
-/-- One block (or one catch-up interval): the storage tries of the written contracts, then
-    their roots, then the account trie over the written accounts and the contracts whose root
-    changed (`acctWrites`, the account leaves re-encoded with the new roots); the worker's
-    state after it and its root. -/
-def Worker.step (W : Worker) (L' : Leaves) (stoWrites : List UInt8 → Writes)
-    (acctWrites : Writes) : Worker × Bytes :=
-  let sto := fun c => (W.sto c).step (L'.slots c) (stoWrites c)
-  let roots := fun c => (sto c).root (L'.slots c)
-  let acct := W.acct.step (L'.accts roots) acctWrites
+/-- One check from a verified anchor (or one block): per contract, its storage trie stepped
+    over the layers' keys `stoKeys c`, or rebuilt whole at depth `d` (`whole c = some d`: no
+    region, WIPED, or not dense); an untouched contract keeps its root (`roots.dat`); then the
+    account trie stepped over `acctKeys` (the layers' accounts, which hold every contract they
+    touch). The worker's state after it and its root. -/
+def Worker.step (W : Worker) (L' : Leaves) (stoKeys : List UInt8 → Writes)
+    (whole : List UInt8 → Option Nat) (acctKeys : Writes) : Worker × Bytes :=
+  let sto := fun c => match whole c with
+    | some d => Trie1.rebuild d (L'.slots c)
+    | none => (W.sto c).step (L'.slots c) (stoKeys c)
+  let roots := fun c => if (stoKeys c).isEmpty && (whole c).isNone then W.roots c else (sto c).root (L'.slots c)
+  let acct := W.acct.step (L'.accts roots) acctKeys
   (⟨acct, sto, roots⟩, acct.root (L'.accts roots))
 
 /-- A nibble-keyed leaf as a byte-keyed one. -/
@@ -1006,53 +1121,73 @@ theorem rootN_eq_rootBytes {n : Nat} (items : Items) (hwf : WellFormed n items) 
   simp only [List.isEmpty_map]
   rw [e]
 
-/-- **R, the refinement gap.** From a right worker state, a block whose leaves `L'` are the
-    layered store's composition after it (every storage trie's and the account trie's leaves
-    updated by the block's writes; `acctWrites` names every account whose leaf changed,
-    including those whose storage root did) leaves the worker right, and its root is the
-    fork's `stateRootBytes` of the composed state `σ'` (whose leaves `L'` holds in hashed
-    order). It assembles F2 (`frontierOK_step`), L2 (through `Trie1.root_step`) and L4
-    (`stateRoot_two_levels`); F3 (`Persist.Layered.viewRange_slot`, `viewRange_acct`) is what
-    makes `L'` the store's composition, and `Persist.Layered.applyAll_untouched_*` makes the
-    layers' keys a sound dirty set. The Lisp root worker mirrors `Worker.step`; until it is
-    extracted, the header root at every anchor is the check. -/
+/-- **R, the refinement gap.** From a right worker state at the anchor, a check whose leaves
+    `L'` are the layered store's composition at the stack's top, the dirty sets sound
+    (`AgreeOutside`: `Persist.Layered.applyAll_untouched_acct`/`_slot` over the layers above
+    the anchor; a contract the layers WIPED is rebuilt whole, `whole c`), leaves the worker
+    right, and its root is the fork's `stateRootBytes` of the composed state `σ'` (whose leaves
+    `L'` holds in hashed order). It assembles F2 (`frontierOK_step_agree`), L2 (through
+    `Trie1.root_step_agree`, `Trie1.root_rebuild`) and L4 (`stateRoot_two_levels`); F3
+    (`Persist.Layered.viewRange_slot`, `viewRange_acct`) is what makes `L'` the store's
+    composition. root.lisp's `incremental-root` mirrors `Worker.step`; until it is extracted,
+    the header root at every anchor is the check. -/
 theorem layered_frontier_root_eq (hk : Keccak32) (W : Worker) (L L' : Leaves)
-    (stoWrites : List UInt8 → Writes) (acctWrites : Writes) (σ' : Evm.Frontier.State)
+    (stoKeys : List UInt8 → Writes) (whole : List UInt8 → Option Nat) (acctKeys : Writes)
+    (σ' : Evm.Frontier.State)
     (hW : W.OK L)
-    (hsto : ∀ c, L'.slots c = update (L.slots c) (stoWrites c) ∧ WellFormed 64 (L'.slots c) ∧
-      (W.sto c).d ≤ 64)
-    (hacct : L'.accts (fun c => rootN (L'.slots c)) = update (L.accts W.roots) acctWrites)
+    (hsto : ∀ c, (whole c = none → AgreeOutside (stoKeys c) (L.slots c) (L'.slots c)) ∧
+      ((L.slots c).map (·.1)).Nodup ∧ WellFormed 64 (L'.slots c) ∧ (W.sto c).d ≤ 64 ∧
+      ∀ d, whole c = some d → d ≤ 64)
+    (hacct : AgreeOutside acctKeys (L.accts W.roots) (L'.accts fun c => rootN (L'.slots c)))
+    (hacctPre : ((L.accts W.roots).map (·.1)).Nodup)
     (hacctWf : WellFormed 64 (L'.accts fun c => rootN (L'.slots c))) (hdn : W.acct.d ≤ 64)
     (hσsto : ∀ a, ((L'.slots (hkey a)).map unpack).Perm (storageItems σ' a))
     (hσacct : ((L'.accts fun c => rootN (L'.slots c)).map unpack).Perm
       (σ'.accounts.map fun aa => (Evm.Crypto.keccak256Bytes (Address.toBytesBE aa.1),
         Evm.Frontier.accountRlp (rootN (L'.slots (hkey aa.1))) (codeHashOf aa.2) aa.2))) :
-    (W.step L' stoWrites acctWrites).1.OK L' ∧
-    (W.step L' stoWrites acctWrites).2 = Evm.Frontier.stateRootBytes σ' := by
-  have hroots : ∀ c, ((W.sto c).step (L'.slots c) (stoWrites c)).root (L'.slots c) =
-      rootN (L'.slots c) := by
+    (W.step L' stoKeys whole acctKeys).1.OK L' ∧
+    (W.step L' stoKeys whole acctKeys).2 = Evm.Frontier.stateRootBytes σ' := by
+  have hstoOK : ∀ c, FrontierOK ((match whole c with
+      | some d => Trie1.rebuild d (L'.slots c)
+      | none => (W.sto c).step (L'.slots c) (stoKeys c)).d)
+      (match whole c with
+      | some d => Trie1.rebuild d (L'.slots c)
+      | none => (W.sto c).step (L'.slots c) (stoKeys c)).F (L'.slots c) ∧
+      (match whole c with
+      | some d => Trie1.rebuild d (L'.slots c)
+      | none => (W.sto c).step (L'.slots c) (stoKeys c)).root (L'.slots c) = rootN (L'.slots c) := by
     intro c
-    obtain ⟨he, hwf, hd⟩ := hsto c
-    rw [he] at hwf ⊢
-    exact Trie1.root_step hk (W.sto c) 64 (L.slots c) (stoWrites c) (hW.2 c).1 hwf hd
-  have hrootsF : (fun c => ((W.sto c).step (L'.slots c) (stoWrites c)).root (L'.slots c)) =
-      fun c => rootN (L'.slots c) := funext hroots
-  have hwfA : WellFormed 64 (update (L.accts W.roots) acctWrites) := hacct ▸ hacctWf
+    obtain ⟨hag, hpre, hwf, hd, hwd⟩ := hsto c
+    cases hw : whole c with
+    | some d => exact ⟨fun _ _ => rfl, Trie1.root_rebuild hk d 64 _ hwf (hwd d hw)⟩
+    | none =>
+      exact ⟨frontierOK_step_agree (hW.2 c).1 hpre hwf.2 (hag hw),
+        Trie1.root_step_agree hk (W.sto c) 64 _ _ _ (hW.2 c).1 hpre hwf hd (hag hw)⟩
+  have hroots : ∀ c, (if (stoKeys c).isEmpty && (whole c).isNone then W.roots c else
+      (match whole c with
+      | some d => Trie1.rebuild d (L'.slots c)
+      | none => (W.sto c).step (L'.slots c) (stoKeys c)).root (L'.slots c)) = rootN (L'.slots c) := by
+    intro c
+    split
+    · rename_i h
+      simp only [Bool.and_eq_true, List.isEmpty_iff, Option.isNone_iff_eq_none] at h
+      obtain ⟨hag, hpre, hwf, _, _⟩ := hsto c
+      rw [(hW.2 c).2]
+      have := hag h.2
+      rw [h.1] at this
+      exact rootN_agree hpre hwf.2 this
+    · exact (hstoOK c).2
   unfold Worker.step
-  simp only [hrootsF]
-  refine ⟨⟨?_, fun c => ⟨?_, rfl⟩⟩, ?_⟩
-  · simp only [Trie1.step]
-    rw [hacct]; exact frontierOK_step hW.1
-  · obtain ⟨he, _, _⟩ := hsto c
-    simp only [Trie1.step]
-    rw [he]; exact frontierOK_step (hW.2 c).1
-  · rw [hacct, Trie1.root_step hk W.acct 64 _ acctWrites hW.1 hwfA hdn, ← hacct,
+  simp only [funext hroots]
+  refine ⟨⟨?_, fun c => ⟨(hstoOK c).1, rfl⟩⟩, ?_⟩
+  · exact frontierOK_step_agree hW.1 hacctPre hacctWf.2 hacct
+  · rw [Trie1.root_step_agree hk W.acct 64 _ _ acctKeys hW.1 hacctPre hacctWf hdn hacct,
       rootN_eq_rootBytes _ hacctWf (by decide)]
     have hslot : ∀ a, Evm.Trie.rootBytes ((L'.slots (hkey a)).map unpack) =
         rootN (L'.slots (hkey a)) := fun a =>
-      (rootN_eq_rootBytes _ (hsto (hkey a)).2.1 (by decide)).symm
+      (rootN_eq_rootBytes _ (hsto (hkey a)).2.2.1 (by decide)).symm
     refine (stateRoot_two_levels σ' (fun a => (L'.slots (hkey a)).map unpack) _ hσsto
-      (fun a => ((hσsto a).map Prod.fst).nodup_iff.1 (nodup_unpack (hsto (hkey a)).2.1 (by decide)))
+      (fun a => ((hσsto a).map Prod.fst).nodup_iff.1 (nodup_unpack (hsto (hkey a)).2.2.1 (by decide)))
       ?_ (nodup_unpack hacctWf (by decide))).symm
     simp only [hslot]
     exact hσacct

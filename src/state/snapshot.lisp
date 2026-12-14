@@ -1126,18 +1126,22 @@
     (let ((i (find-record (snap-acct s) (snap-acct-fence s) (snap-n-accounts s) +acct-rec-2+ hkey 32)))
       (and i (values t (sap-be (mapping-sap (snap-acct s)) (+ +header+ (* i +acct-rec-2+) 52) 4))))))
 
-(defun slot-runs (layers base hkey lo hi)
-  "Lean `slotFns`: the runs of HKEY's slots in [LO, HI) (64-octet keys) from each layer
-   holding HKEY's account record, newest first, up to the first that WIPED it, then from
-   BASE."
-  (let ((runs '()) (key (octets->int hkey)))
+(defun slot-sources (layers base hkey)
+  "Lean `slotFns`' sources: (source . wiped) for each layer holding HKEY's account record,
+   newest first, up to the first that WIPED it, then BASE."
+  (let ((srcs '()) (key (octets->int hkey)))
     (dolist (l layers)
       (multiple-value-bind (present flags) (acct-flags-h l hkey key)
         (when present
-          (push (snap-run l :storage lo hi (logtest +flag-wiped+ flags)) runs)
-          (when (logtest +flag-wiped+ flags) (return-from slot-runs (nreverse runs))))))
-    (when base (push (snap-run base :storage lo hi) runs))
-    (nreverse runs)))
+          (push (cons l (logtest +flag-wiped+ flags)) srcs)
+          (when (logtest +flag-wiped+ flags) (return-from slot-sources (nreverse srcs))))))
+    (when base (push (cons base nil) srcs))
+    (nreverse srcs)))
+
+(defun slot-runs (layers base hkey lo hi)
+  "Lean `slotFns`: the runs of HKEY's slots in [LO, HI) (64-octet keys) from its sources
+   (`slot-sources`)."
+  (mapcar (lambda (x) (snap-run (car x) :storage lo hi (cdr x))) (slot-sources layers base hkey)))
 
 (defun storage-range (hkey) (key-range (octets->int hkey) 256 64))
 

@@ -404,7 +404,7 @@
           (if resume
               (setf start (resume-from-anchor! world (parse-integer resume)))
               (start-from-genesis! world start)))
-        (drop-stale-rootouts!)
+        (drop-stale-rootouts! start)
         ;; what earlier lives left (retired and superseded layers) goes now, not at the
         ;; first anchor: the GC rule pins this run's stack
         (prune-dumps!)

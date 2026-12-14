@@ -311,9 +311,12 @@
    it until it reads snapshots (seeding and the anchor verdict); the
    per-block hook sites stay wired on this flag.")
 
-(defun drop-stale-rootouts! ()
+(defun drop-stale-rootouts! (&optional start)
   "A pending root check cannot survive a restart, so its marker is noise on startup —
-   and a monitor reading those markers would report a check as running."
+   and a monitor reading those markers would report a check as running. A run starting at
+   block START re-executes from there: a frontier at START or above belongs to the stack the
+   run left, not to the one it builds, so it goes (an incremental check from a frontier relies
+   on the stack holding that frontier's layers, or layers composed from them)."
   (dolist (p (directory (merge-pathnames "state-*.rootout" (state-dir))))
     (ignore-errors (delete-file p)))
   ;; a snapshot or layer directory never renamed into place, or one moved aside, is one a
@@ -321,7 +324,13 @@
   (dolist (p (loop for pat in '(".tmp-snap-*/" ".old-snap-*/" ".tmp-layer-*/" ".old-layer-*/" "frontiers/.tmp-frontier-*/" "frontiers/.old-frontier-*/")
                    append (directory (merge-pathnames pat (state-dir)))))
     (format t "~&[anchor] removing interrupted ~A~%" (namestring p))
-    (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring p))) :search t)))
+    (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring p))) :search t))
+  (when start
+    (dolist (p (directory (merge-pathnames "frontiers/frontier-*/" (state-dir))))
+      (let ((k (parse-integer (subseq (car (last (pathname-directory p))) 9) :junk-allowed t)))
+        (when (and k (>= k start))
+          (format t "~&[anchor] removing ~A: above the block this run starts from~%" (namestring p))
+          (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring p))) :search t))))))
 
 (defun root-check-threads ()
   "The checker shares the machine with the replay: half the hardware threads, at most 16
@@ -347,11 +356,12 @@
       (values "/usr/bin/ionice" (append (list "-c2" "-n7" "/usr/bin/nice" "-n" "10") argv))
       (values (first argv) (rest argv))))
 
-(defun snapshot-root-proc (dirs out frontier)
+(defun snapshot-root-proc (dirs out frontier incremental)
   "`eita check-root` (state/root.lisp) over DIRS (a base, then layers oldest first), in the
-   background, writing the stack's frontier to FRONTIER (published on MATCH only). The checker
-   exits when this process does (--parent), and its output files are fresh inodes: a checker
-   left from a previous life of the replay can write to neither."
+   background, writing the stack's frontier to FRONTIER (published on MATCH only), with the
+   options INCREMENTAL (`incremental-options`). The checker exits when this process does
+   (--parent), and its output files are fresh inodes: a checker left from a previous life of
+   the replay can write to neither."
   (ignore-errors (delete-file out))
   (ignore-errors (delete-file (concatenate 'string out ".err")))
   (multiple-value-bind (program args)
@@ -359,7 +369,7 @@
                                         "--dynamic-space-size" (root-check-heap-mb) "--end-runtime-options"
                                         "check-root" "--parent" (princ-to-string (sb-posix:getpid))
                                         "--emit-frontier" frontier)
-                                  dirs (list (princ-to-string (root-check-threads)))))
+                                  incremental dirs (list (princ-to-string (root-check-threads)))))
     (sb-ext:run-program program args
                       :search t :output out :if-output-exists :supersede :wait nil
                       ;; stderr beside the verdict: a checker that dies says why (state-N.rootout.err)
@@ -372,11 +382,23 @@
    publishing rename stays within one filesystem."
   (truename (ensure-directories-exist (merge-pathnames "frontiers/" (snapshot-dir)))))
 
+(defun incremental-options (n kind)
+  "The incremental pass for the check of block N (the chain-spec's `root-check`; a stack
+   anchor's only): --from the newest frontier below N (published only on a verified root),
+   with --shadow when the full pass is to run beside it. NIL: the full pass alone."
+  (let ((mode (if *chain-spec* (chain-spec-root-check *chain-spec*) :full)) (best nil) (bk -1))
+    (when (and (eq kind :stack) (member mode '(:shadow :incremental)))
+      (dolist (p (directory (merge-pathnames "frontier-*/" (frontiers-dir))))
+        (let ((k (parse-integer (subseq (car (last (pathname-directory p))) 9) :junk-allowed t)))
+          (when (and k (< bk k n)) (setf best p bk k))))
+      (and best (list* "--from" (namestring best) (and (eq mode :shadow) (list "--shadow")))))))
+
 (defun spawn-root-check! (n expected-hex comps kind)
   (let ((out (namestring (root-out-path n))))
     (setf *pending-root*
           (list n expected-hex (snapshot-root-proc (composition-dirs comps) out
-                                                   (namestring (merge-pathnames (format nil "frontier-~D/" n) (frontiers-dir))))
+                                                   (namestring (merge-pathnames (format nil "frontier-~D/" n) (frontiers-dir)))
+                                                   (incremental-options n kind))
                 out comps kind (get-universal-time)))
     (format t "~&[anchor] block ~D: root check of ~A running in the background~%" n
             (eita.state.snapshot:composition-string comps))

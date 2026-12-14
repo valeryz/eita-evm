@@ -20,7 +20,11 @@
 ;;;;      roots.dat the model's; a flipped byte of a level or a region is caught. The
 ;;;;      frontiers sit in <state>/frontiers/, here a symlink to another directory: staged,
 ;;;;      renamed and pruned (two newest kept) there, read back through the link, and an
-;;;;      interrupted one removed at startup.
+;;;;      interrupted one removed at startup, with those above the run's start block.
+;;;;   4. The incremental pass (`eita check-root --from`, Lean `Worker.step`) over stacks with a
+;;;;      wipe, new contracts, tombstones and minor compactions: its root is the full pass's,
+;;;;      its frontier reads back with the full pass's account levels and roots, chained and
+;;;;      in --shadow; a frontier claiming a dirty layer gives a wrong root, never a match.
 ;;;;
 ;;;; Run: (eita.test:run-all :only '("frontier")), or (asdf:test-system "eita") for all suites.
 
@@ -95,13 +99,14 @@
 (defun fk (n width) (eita.mpt:%keccak (int->octets n width)))
 
 (defun write-stack-2 (tmp n accounts &key parent)
-  "ACCOUNTS: (addr flags balance slots), SLOTS ((slot . value) ...); written in hashed order."
+  "ACCOUNTS: (addr flags balance slots [nonce, default 1]), SLOTS ((slot . value) ...); written
+   in hashed order."
   (let ((w (make-writer tmp 1 n "0x00" :parent parent)))
     (dolist (a (sort (copy-list accounts) #'f-oct< :key (lambda (a) (fk (first a) 20))))
-      (destructuring-bind (addr flags balance slots) a
+      (destructuring-bind (addr flags balance slots &optional (nonce 1)) a
         (dolist (kv (sort (copy-list slots) #'f-oct< :key (lambda (kv) (fk (car kv) 32))))
           (writer-slot w (fk addr 20) (fk (car kv) 32) (cdr kv)))
-        (writer-account w (fk addr 20) addr flags 1 balance +empty-code-hash+)))
+        (writer-account w (fk addr 20) addr flags nonce balance +empty-code-hash+)))
     (writer-finish w '())))
 
 (defun range-frontier (d layers base ha &key (prefixes (loop for p below (expt 16 d) collect p)) refs)
@@ -257,13 +262,154 @@
         ;; an interrupted frontier is removed at startup
         (ensure-directories-exist (format nil "~A.tmp-frontier-123/" fdir))
         (eita.state::drop-stale-rootouts!)
-        (fcheck :frontier-interrupted-removed (probe-file (format nil "~A.tmp-frontier-123/" fdir)) nil)))
+        (fcheck :frontier-interrupted-removed (probe-file (format nil "~A.tmp-frontier-123/" fdir)) nil)
+        ;; a run starting at block 122 drops the frontiers at 122 and above (not its stack's)
+        (eita.state::drop-stale-rootouts! 122)
+        (fcheck :frontiers-above-start-removed (mapcar (lambda (p) (car (last (pathname-directory p))))
+                                                       (directory (format nil "~Astate/frontiers/*/" dir)))
+                '("frontier-121"))))
     (if env (sb-posix:setenv "EITA_STATE_DIR" env 1) (sb-posix:unsetenv "EITA_STATE_DIR"))
+    (sb-ext:run-program "rm" (list "-rf" dir) :search t)))
+
+;;; 4. the incremental pass (`eita check-root --from`)
+
+(defun set-state-root (dir root)
+  "Make ROOT (hex) the header root DIR's manifest was written for."
+  (let ((m (read-manifest dir)))
+    (setf (getf m :state-root) (format nil "0x~A" root))
+    (with-open-file (f (merge-pathnames "MANIFEST.sexp" dir) :direction :output :if-exists :supersede)
+      (let ((*print-pretty* nil) (*print-case* :downcase)) (prin1 m f)))))
+
+(defun incremental-stack ()
+  "A base and layers over it, with an anchor's frontier (block 120, the full pass's), then
+   layers with a WIPE (a contract with a region), new contracts (one large enough for a
+   region), tombstones, a storage emptied, an account deleted and an empty one marked: the
+   incremental pass from frontier-120 gives the full pass's root at every later top, from
+   layers composed by a minor compaction too (one straddling block 120); the frontier it
+   publishes reads back (`frontier-read`), with the full pass's account levels and roots, and
+   a chained step from it agrees again; --shadow runs both and compares the frontiers; and
+   it refuses what it cannot decide: a frontier whose composition claims a dirty layer (the
+   mutation: a wrong root, never a match) and a frontier not below the stack's top."
+  (let* ((dir (format nil "/tmp/test-frontier-i-~D/" (sb-posix:getpid))) (fdir (format nil "~Afrontiers/" dir))
+         (slots (make-hash-table)) (open '()))
+    (sb-ext:run-program "rm" (list "-rf" dir) :search t)
+    (ensure-directories-exist fdir)
+    (labels ((fill-slots (c n &optional (k 7)) (setf (gethash c slots) (loop for i from 1 to n collect (cons (* k i) (+ i 1000)))))
+             (alist (c) (remove 0 (gethash c slots) :key #'cdr))
+             (overwrite (c writes)        ; the model's slots of C after WRITES
+               (setf (gethash c slots) (append writes (remove-if (lambda (kv) (assoc (car kv) writes)) (gethash c slots)))))
+             (layer (p n accounts)
+               (write-stack-2 (layer-tmp-path dir p n) n accounts :parent p)
+               (snap-publish dir n (layer-tmp-path dir p n) :final (layer-path dir p n))
+               (namestring (layer-path dir p n)))
+             (front (n) (format nil "~Afrontier-~D/" fdir n))
+             (full (base layers &optional frontier)
+               (eita.state.root:snapshot-root base :layers layers :threads 4 :frontier frontier))
+             (check (tag base layers from)
+               ;; the full pass's root is the header root; then the incremental pass decides
+               (let ((root (full base layers)))
+                 (set-state-root (car (last layers)) root)
+                 (multiple-value-bind (r e na) (eita.state.root:snapshot-root base :layers layers :threads 4 :from from)
+                   (fcheck (list tag :incremental-decides) (list r e na) (list root root nil)))
+                 root)))
+      (fill-slots 10001 300) (fill-slots 10002 2500) (fill-slots 10003 400)
+      (loop for c from 10004 to 10010 do (fill-slots c 5))
+      (write-stack-2 (snap-tmp-path dir 100) 100
+                     (append (loop for a from 1 to 2300 collect (list a 0 (+ a 1) '()))
+                             (loop for c from 10001 to 10010 collect (list c 0 1 (alist c)))))
+      (snap-publish dir 100 (snap-tmp-path dir 100))
+      (let* ((base (namestring (snap-path dir 100)))
+             (l120 (let ((w (loop for i from 1 to 100 collect (cons (* 7 i) (+ i 2000)))))
+                     (overwrite 10002 w)
+                     (layer 100 120 (append (loop for a from 1 to 20 collect (list a 0 (+ a 9) '()))
+                                            (list (list 10002 0 1 w))))))
+             (root120 (full base (list l120))))
+        ;; anchor 120: its full pass publishes frontier-120, naming its composition
+        (set-state-root l120 root120)
+        (full base (list l120) (front 120))
+        (fcheck :anchor-frontier (getf (read-manifest (front 120)) :composition)
+                (composition-string (mapcar (lambda (d) (component-of (car (push (snap-open d) open)))) (list base l120))))
+        (let* ((w1 (loop for i from 1 to 60 collect (cons (* 7 i) (if (< i 20) 0 (+ i 3000)))))
+               (w3 (list (cons 1 1) (cons 2 2)))
+               (l130 (progn
+                       (overwrite 10001 w1)
+                       (setf (gethash 10003 slots) w3)                      ; the wipe
+                       (fill-slots 10011 300 11) (setf (gethash 10012 slots) (list (cons 5 5) (cons 6 6)))
+                       (layer 120 130 (list (list 10001 0 1 w1)
+                                            (list 10003 +flag-wiped+ 1 w3)
+                                            (list 10011 0 1 (alist 10011)) (list 10012 0 1 (alist 10012))
+                                            (list 5 0 0 '() 0)              ; deleted
+                                            (list 6 +flag-exists-empty+ 0 '() 0) ; empty, marked: kept
+                                            (list 7 0 77 '())))))
+               (l140 (let ((w2 (loop for i from 1 to 40 collect (cons (* 13 i) (+ i 4000))))
+                           (w4 (mapcar (lambda (kv) (cons (car kv) 0)) (gethash 10004 slots))))
+                       (overwrite 10002 w2) (overwrite 10004 w4)          ; 10004's storage emptied
+                       (layer 130 140 (list (list 10002 0 1 w2) (list 10004 0 1 w4)
+                                            (list 10003 0 1 (list (cons 3 3))) (list 8 0 88 '()))))))
+          (overwrite 10003 (list (cons 3 3)))
+          (check :one-layer base (list l120 l130) (front 120))
+          (let ((root140 (check :two-layers base (list l120 l130 l140) (front 120))))
+            ;; the incremental pass publishes frontier-140; the full pass's, elsewhere, to compare
+            (multiple-value-bind (r e) (eita.state.root:snapshot-root base :layers (list l120 l130 l140) :threads 4
+                                                                       :from (front 120) :frontier (front 140))
+              (fcheck :incremental-publishes (list r e (and (probe-file (front 140)) t)) (list root140 root140 t)))
+            (fcheck :incremental-frontier-reads-back (eita.mpt:bytes->hex (eita.state.root:frontier-read (front 140))) root140)
+            (full base (list l120 l130 l140) (format nil "~Aelse/frontier-140/" dir))
+            (dolist (f '("accounts.frt" "roots.dat" "roots.idx"))
+              (fcheck (list :incremental-frontier-is-full f) (equalp (file-data (concatenate 'string (front 140) f))
+                                                                     (file-data (format nil "~Aelse/frontier-140/~A" dir f)))
+                      t))
+            (flet ((counts (d) (let ((c (getf (read-manifest d) :counts))) (list (getf c :regions) (getf c :roots)))))
+              ;; regions: 10001, 10002 (stepped), 10011 (new); none for the wiped 10003 (1 slot)
+              (fcheck :incremental-counts (counts (front 140)) (counts (format nil "~Aelse/frontier-140/" dir)))
+              (fcheck :incremental-regions (first (counts (front 140))) 3))
+            ;; chained: from the incremental pass's own frontier
+            (let ((l150 (layer 140 150 (list (list 10011 0 1 (list (cons 11 0) (cons 22 9))) (list 9 0 99 '())))))
+              (check :chained base (list l120 l130 l140 l150) (front 140))
+              ;; a minor compaction: l130 and l140 composed into one layer (new), and one that
+              ;; straddles the anchor (l120 and l130: frontier-120's own layer inside it)
+              (flet ((compose (p n ls)
+                       (let ((ss (mapcar #'snap-open (reverse ls))))
+                         (write-composed (layer-tmp-path dir p n) 1 n "0x00" ss nil :parent p)
+                         (mapc #'snap-close ss)
+                         (snap-publish dir n (layer-tmp-path dir p n) :final (layer-path dir p n))
+                         (namestring (layer-path dir p n)))))
+                (check :composed base (list l120 (compose 120 140 (list l130 l140)) l150) (front 120))
+                (check :straddling base (list (compose 100 130 (list l120 l130)) l140 l150) (front 120)))
+              ;; mutation: frontier-120 claiming l130 as its own misses l130's keys: a wrong root
+              (let ((m (read-manifest (front 120))))
+                (setf (getf m :composition) (concatenate 'string (getf m :composition) "+"
+                                                         (composition-string (list (component-of (car (push (snap-open l130) open)))))))
+                (with-open-file (f (merge-pathnames "MANIFEST.sexp" (front 120)) :direction :output :if-exists :supersede)
+                  (let ((*print-pretty* nil) (*print-case* :downcase)) (prin1 m f)))
+                (let ((out (with-output-to-string (*standard-output*)
+                             (fcheck :mutation-full-decides
+                                     (eita.state.root:snapshot-root base :layers (list l120 l130 l140) :threads 4 :from (front 120))
+                                     root140))))
+                  (fcheck :mutation-incremental-wrong (and (search "incremental root : " out)
+                                                           (not (search (format nil "incremental root : ~A" root140) out)) t)
+                          t)))
+              ;; a frontier not below the top: not applicable, the full pass decides
+              (let ((out (with-output-to-string (*standard-output*)
+                           (fcheck :not-above-full-decides
+                                   (eita.state.root:snapshot-root (namestring (snap-path dir 100)) :layers (list l120 l130 l140) :threads 4
+                                                                  :from (format nil "~Aelse/frontier-140/" dir))
+                                   root140))))
+                (fcheck :not-above (and (search "incremental: not used" out) t) t))
+              ;; --shadow: both passes, both roots, the frontiers compared file by file
+              (let ((out (with-output-to-string (*standard-output*)
+                           (eita.state.root:snapshot-root base :layers (list l120 l130 l140 l150) :threads 4
+                                                          :from (front 140) :shadow t :frontier (front 150)))))
+                (fcheck :shadow-agrees (and (search "agrees with the full pass" out) t) t)
+                (fcheck :shadow-frontiers (and (search "accounts.frt same" out) (search "roots.dat same" out) (search "roots.idx same" out) t) t)
+                (fcheck :shadow-scratch-removed (directory (format nil "~A.tmp-*/" fdir)) nil)))))))
+    (mapc #'snap-close open)
     (sb-ext:run-program "rm" (list "-rf" dir) :search t)))
 
 (random-tries)
 (storage-stack)
 (whole-stack)
+(incremental-stack)
 (fcheck :roots-checked (> *roots-checked* 100) t)
 (format t "frontier: ~D assembled roots checked, ~D failures~%" *roots-checked* *ffails*)
 (eita.test:finish :code (if (zerop *ffails*) 0 1))

@@ -8,9 +8,9 @@ writes touch.
 writes: a chain replayed from genesis writes its genesis base in it, a chain started from an
 import (§10, "Import from reth") starts from one, and the layers, their compaction and the
 anchors' root check follow (docs/layered-snapshots.md, "A stack over a version 2 base"). The
-frontier and the root worker (§7, §8) are not built yet: a stack is root-checked at anchors
-(`src/state/root.lisp`, a separate process over the base and the layers; a compacted base
-before it replaces the old one), and over 16 disk layers a run of eight is composed into one
+root worker (§8) is not built yet: a stack is root-checked at anchors (`src/state/root.lisp`,
+a separate process over the base and the layers, which writes the frontier (§7) and can run
+incrementally from the previous anchor's; a compacted base before it replaces the old one), and over 16 disk layers a run of eight is composed into one
 (minor compaction). Version 1 (raw key order: 96 B accounts by `addr`, 88 B slots by
 `(addr, slot)`, fences built when a snapshot is opened) is no longer read: `snap-open` refuses
 it. Its description, and the converter that moved the chains off it (`eita convert-snapshot`),
@@ -326,8 +326,25 @@ once per check, so staging, rename and pruning all happen on that disk.
 `frontier-read` (src/state/root.lisp) reads one back: every stored level against the one
 hashed from below, every region against its `roots.dat` root, `roots.idx`, and the root.
 
-The root worker writes `frontier-N/` (at every anchor; a full pass is to write the first) and is
-its only reader; execution never reads it. Major compaction checks it entry by entry at its
+**The incremental check.** `eita check-root --from frontier-A/` (Lean `Worker.step`,
+`layered_frontier_root_eq`) recomputes the root at N from frontier A and the stack: the layers
+the frontier's `:composition` (its manifest names the stack it was verified for) lacks are the
+dirty set. It applies when the stack has A's base, its layers are contiguous, and every layer of
+A's composition is in it or inside a new layer's range (a minor compaction); else the full pass
+runs. Each new layer's accounts dirty their bucket (top D nibbles); its slots dirty their
+contract's region bucket; a contract with no region, or WIPED by a new layer, is rebuilt whole
+(and gets a region past 128 records). Dirty buckets are rebuilt by a stack trie over
+`compose-range` of their range in the whole stack, the levels above are hashed from the level
+(DenseAbove checked: a region that fails is rebuilt whole; the account trie, the full pass), and
+account leaves take the new storage roots, else `roots.dat`'s. On a MATCH it writes `frontier-N/`
+in one merge of A's `roots.dat` and regions with the changed contracts (the depths are kept,
+hysteresis); on a MISMATCH, or where it does not apply, the full pass runs and decides.
+`--shadow` runs both, prints both roots and times, and compares the two frontiers file by file.
+The chain-spec's `root-check` (`:full`, `:shadow`, `:incremental`) chooses it for an anchor's
+check, `--from` the newest frontier below N.
+
+The root worker is to write `frontier-N/` the same way and be its only other reader; execution
+never reads it. Major compaction checks it entry by entry at its
 base block (§9); a resume self-checks its dense levels against the root (§10).
 
 ### The frontier checkpoint
@@ -568,14 +585,15 @@ statement that connects the worker to the trie spec (`lean/Evm/Trie/Frontier.lea
   - F3, `compose-range`: `viewRange_slot`, `viewRange_acct` (`Persist/Layered.lean` Part E);
   - recovery with frontiers: `gc_keeps_resume_components` and the Part D lemmas over
     `Comp.frontier`.
+- **Proved** too, assuming `Keccak32`: `patricialise_assemble` (L2, decomposition),
+  `stateRoot_two_levels` (L4, the account trie over the storage roots), `Trie1.root_step`,
+  the step from the layers' keys (`frontierOK_step_agree`, `Trie1.root_step_agree`,
+  `Trie1.root_rebuild`, `rootN_agree`: the leaves agree outside the dirty set, `AgreeOutside`)
+  and `layered_frontier_root_eq` (R: `Worker.step`, the incremental check, over the composed
+  stack yields the fork's `stateRootBytes`).
 - **Stated, `sorry`** (listed in `scripts/generated/verification-stats.md`):
-  `patricialise_assemble` (L2, decomposition), `build_emits_frontier` (L1′, soundness),
-  `stateRoot_two_levels` (L4, the account trie over the storage roots),
-  `layered_frontier_root_eq` (R: the worker's step over the composed stack yields the fork's
-  `stateRootBytes`). `Trie1.root_step` (one trie's incremental root equals the root of its
-  post-state) is proved from F2 and L2 and carries L2's `sorry`. L2, L1′ and L4 wait on the
-  total trie spec (`patricialise`, `nodeRef` and RLP are `partial def`s) and on the order
-  independence of `rootBytes`.
+  `build_emits_frontier` (L1′, soundness) and the stack build `Stack.build_eq_patricialise_at`
+  (L1).
 - **Modelled** (Veil, safe; `verify/protocols/`):
   - `RootWorker`: verdicts are exact and keyed by block; `drop-above!` restores the worker's
     state; no frontier is published before its verdict; the worker never maps a deleted

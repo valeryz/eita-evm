@@ -50,9 +50,11 @@ files, not here:
   (ethash). Code: `src/chains/block-system.lisp`, `src/chains/receipts.lisp`.
 - **On a schedule: the state root**, recomputed from the replay's own state and compared with
   the header at anchors (`src/state/root.lisp`). Between anchors, the header gate is the
-  check. Specified, not yet built: a per-block root from snapshot v2's frontier
-  ([state-snapshot-format.md](state-snapshot-format.md)); its Lisp-to-Lean gap is the
-  hand mirror of the proved `layered_frontier_root_eq` ([trusted-surface.md](trusted-surface.md#the-per-block-state-root-snapshot-v2-specified)).
+  check. An anchor's check can run incrementally from the previous anchor's frontier
+  (`eita check-root --from`; its Lisp-to-Lean gap is the hand mirror of the proved
+  `layered_frontier_root_eq`, [trusted-surface.md](trusted-surface.md#the-per-block-state-root-snapshot-v2-specified));
+  specified, not yet built: a per-block root from the same frontier
+  ([state-snapshot-format.md](state-snapshot-format.md)).
 - **Conformance.** The ethereum/tests BlockchainTests battery on the threaded interpreter; results, skips and expected failures with their reasons
   in [`docs/testing.md`](testing.md). A sample runs in CI.
 

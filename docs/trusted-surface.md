@@ -138,11 +138,12 @@ one action per step of the code they cite.
 
 ## The per-block state root (snapshot v2, specified)
 
-The root worker (`docs/state-snapshot-format.md`, "The root worker"; its code is not yet written) mirrors
-`lean/Evm/Trie/Frontier.lean` by hand, as `src/state/root.lisp` mirrors `Trie.Stack`. `layered_frontier_root_eq`
-(R, proved) says the worker's two-level step over the layered store's composition yields the fork's `stateRootBytes`,
-from F1–F2, `patricialise_assemble` (L2) and `stateRoot_two_levels` (L4), assuming `Keccak32` (Keccak returns 32
-bytes). Still `sorry`: the stack build (`Stack.build_eq_patricialise_at`, L1) and the frontier emission
+The anchors' incremental check (`src/state/root.lisp` `incremental-root`, `eita check-root --from`) mirrors
+`lean/Evm/Trie/Frontier.lean`'s `Worker.step` by hand, as `src/state/root.lisp` mirrors `Trie.Stack`; the per-block
+root worker (`docs/state-snapshot-format.md`, "The root worker") is not yet written. `layered_frontier_root_eq`
+(R, proved) says the two-level step over the layered store's composition, the dirty set the keys of the layers above
+a verified anchor, yields the fork's `stateRootBytes`, from F1–F2 (`frontierOK_step_agree`), `patricialise_assemble`
+(L2) and `stateRoot_two_levels` (L4), assuming `Keccak32` (Keccak returns 32 bytes). Still `sorry`: the stack build (`Stack.build_eq_patricialise_at`, L1) and the frontier emission
 (`build_emits_frontier`, L1′). The trusted part is the Lisp mirror itself; its run-time checks are the header root at
 every anchor, DenseAbove on every recomputed dense branch, 32-byte references, and the resume self-check.
 

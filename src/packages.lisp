@@ -189,7 +189,7 @@
            #:*chain-header-foreign* #:*chain-id* #:*chain-spec* #:*full-state*
            #:*receipts-unverifiable* #:*tx-receipt-extension* #:tx-envelope #:envelope-hash
            #:*recent-headers* #:+postblock-tx+ #:+preblock-tx+ #:block-credit! #:block-ommers
-           #:chain-spec-reorg-depth #:eip2935-store-parent-hash! #:ethereum-pre-block!
+           #:chain-spec-reorg-depth #:chain-spec-root-check #:eip2935-store-parent-hash! #:ethereum-pre-block!
            #:fill-tx-hashes! #:find-chain-spec #:first-unverified-hash #:header-record
            #:header-violation #:install-chain-spec!
            #:make-chain-spec #:receipts-block-begin! #:receipts-push! #:recover-senders! #:recover-tx-sender
