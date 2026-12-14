@@ -522,7 +522,23 @@ extern void eita_keccak256(const uint8_t *input, size_t inlen, uint8_t output[32
  * invalidation. Per thread (whichever thread runs the interpreter). */
 #define KMEMO_BITS 8
 typedef struct { uint8_t in[64]; uint8_t out[32]; uint8_t full; } KMemo;
-static _Thread_local KMemo kmemo[1 << KMEMO_BITS];
+/* `_Thread_local` keeps two host threads out of each other's entry. A
+ * freestanding target has no thread-local storage at all: nothing sets tp, so
+ * the table resolves off a wild base and the FIRST 64-byte SHA3 faults on
+ * `full` at offset 96. That is one load into the first mapping-slot hash of
+ * the first ERC-20 transfer -- which is why a Safe getThreshold (no SHA3 in
+ * the frame) ran and an approve did not.
+ *
+ * The interpreter is single-threaded on such a target, so plain static is
+ * both correct and what fits: this table is 256 * 97 bytes of storage that
+ * a thread-local segment there would have to find anyway. Hosted builds keep
+ * the thread-local they had. */
+#if defined(EITA_NO_TLS) || defined(EITA_RV32)
+#define EITA_MEMO_TLS
+#else
+#define EITA_MEMO_TLS _Thread_local
+#endif
+static EITA_MEMO_TLS KMemo kmemo[1 << KMEMO_BITS];
 static void keccak64_memo(const uint8_t *in, uint8_t out[32]) {
     uint64_t h = 0;
     for (int i = 0; i < 64; i += 8) { uint64_t w; memcpy(&w, in + i, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; }
