@@ -8945,8 +8945,6 @@ eita_handler_calldataload:
     bltu s2, s7, eita_stack_underflow
 .Lx1928:
     addi sp, sp, -32
-    addi sp, sp, -16
-    sw   ra, 8(sp)
     addi a0, sp, 0
     mv   a1, s0
     addi a2, s2, -32
@@ -8968,8 +8966,6 @@ eita_handler_calldataload:
     lw   a5, 20(t2)
     lw   a6, 24(t2)
     lw   a7, 28(t2)
-    lw   ra, 8(sp)
-    addi sp, sp, 16
     addi sp, sp, 32
     sltiu s7, s2, 32
     addi t2, s2, -32
@@ -10240,8 +10236,6 @@ eita_handler_sload:
     bltu s2, s7, eita_stack_underflow
 .Lx2750:
     addi sp, sp, -32
-    addi sp, sp, -16
-    sw   ra, 8(sp)
     lw   a0, 504(s0)
     addi a1, s0, 144
     addi a2, s2, -32
@@ -10278,8 +10272,6 @@ eita_handler_sload:
     lw   a5, 20(t2)
     lw   a6, 24(t2)
     lw   a7, 28(t2)
-    lw   ra, 8(sp)
-    addi sp, sp, 16
     addi sp, sp, 32
     sltiu s7, s2, 32
     addi t2, s2, -32
@@ -10325,8 +10317,6 @@ eita_handler_tload:
     lw   t0, 608(s0)
     bnez s7, eita_oog
     addi sp, sp, -32
-    addi sp, sp, -16
-    sw   ra, 8(sp)
     lw   a0, 504(s0)
     lw   a0, 64(a0)
     addi a1, s0, 144
@@ -10350,8 +10340,6 @@ eita_handler_tload:
     lw   a5, 20(t2)
     lw   a6, 24(t2)
     lw   a7, 28(t2)
-    lw   ra, 8(sp)
-    addi sp, sp, 16
     addi sp, sp, 32
     sltiu s7, s2, 32
     addi t2, s2, -32
@@ -10385,8 +10373,6 @@ eita_handler_balance:
     bltu s2, s7, eita_stack_underflow
 .Lx2858:
     addi sp, sp, -32
-    addi sp, sp, -16
-    sw   ra, 8(sp)
     lw   a0, 504(s0)
     addi a1, s2, -32
     add  a1, s3, a1
@@ -10422,8 +10408,6 @@ eita_handler_balance:
     lw   a5, 20(t2)
     lw   a6, 24(t2)
     lw   a7, 28(t2)
-    lw   ra, 8(sp)
-    addi sp, sp, 16
     addi sp, sp, 32
     sltiu s7, s2, 32
     addi t2, s2, -32
@@ -10456,8 +10440,6 @@ eita_handler_selfbalance:
     bnez zero, eita_stack_overflow
     bgeu s2, s7, eita_stack_overflow
     addi sp, sp, -32
-    addi sp, sp, -16
-    sw   ra, 8(sp)
     lw   a0, 504(s0)
     addi a1, s0, 144
     addi a2, sp, 0
@@ -10482,8 +10464,6 @@ eita_handler_selfbalance:
     lw   a5, 20(t2)
     lw   a6, 24(t2)
     lw   a7, 28(t2)
-    lw   ra, 8(sp)
-    addi sp, sp, 16
     addi sp, sp, 32
     addi s2, s2, 32
     sltiu s7, s2, 32
@@ -10533,8 +10513,6 @@ eita_handler_extcodesize:
     bltu s2, s7, eita_stack_underflow
 .Lx2962:
     addi sp, sp, -16
-    addi sp, sp, -16
-    sw   ra, 8(sp)
     lw   a0, 504(s0)
     addi a1, s2, -32
     add  a1, s3, a1
@@ -10570,8 +10548,6 @@ eita_handler_extcodesize:
     li   a5, 0
     li   a6, 0
     li   a7, 0
-    lw   ra, 8(sp)
-    addi sp, sp, 16
     addi sp, sp, 16
     sltiu s7, s2, 32
     addi t2, s2, -32
@@ -10605,8 +10581,6 @@ eita_handler_extcodehash:
     bltu s2, s7, eita_stack_underflow
 .Lx3018:
     addi sp, sp, -32
-    addi sp, sp, -16
-    sw   ra, 8(sp)
     lw   a0, 504(s0)
     addi a1, s2, -32
     add  a1, s3, a1
@@ -10642,8 +10616,6 @@ eita_handler_extcodehash:
     lw   a5, 20(t2)
     lw   a6, 24(t2)
     lw   a7, 28(t2)
-    lw   ra, 8(sp)
-    addi sp, sp, 16
     addi sp, sp, 32
     sltiu s7, s2, 32
     addi t2, s2, -32
@@ -10677,8 +10649,6 @@ eita_handler_blockhash:
     bltu s2, s7, eita_stack_underflow
 .Lx3070:
     addi sp, sp, -32
-    addi sp, sp, -16
-    sw   ra, 8(sp)
     lw   a0, 504(s0)
     addi a1, s2, -32
     add  a1, s3, a1
@@ -10704,8 +10674,6 @@ eita_handler_blockhash:
     lw   a5, 20(t2)
     lw   a6, 24(t2)
     lw   a7, 28(t2)
-    lw   ra, 8(sp)
-    addi sp, sp, 16
     addi sp, sp, 32
     sltiu s7, s2, 32
     addi t2, s2, -32

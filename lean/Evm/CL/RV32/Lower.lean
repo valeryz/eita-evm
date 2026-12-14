@@ -683,8 +683,29 @@ def emitBody (n : Nat) : AInstr → String
   -- the frame. `ra` IS the continuation, so a call must save it; `s0`/`fp` is
   -- callee-saved by the C ABI and holds `state`, so the helper preserves it and
   -- only `ra` needs a slot (ARM64 saves both because x30 is its link register).
-  | .stpFpLr      => ln "addi sp, sp, -16" ++ ln "sw   ra, 8(sp)"
-  | .ldpFpLr      => ln "lw   ra, 8(sp)" ++ ln "addi sp, sp, 16"
+  -- NOTHING, and the `sp` it does not move is the point.
+  --
+  -- rv32 consumes the x86-64 selection, which lowers both of these to the
+  -- empty list (`X86Items.lean`): x86's `call` pushes the return address to
+  -- memory BELOW `rsp`, so a frame save is unnecessary there. Every
+  -- sp-relative displacement in the stream is therefore computed as though
+  -- `sp` were untouched -- `lea rcx, [rsp + 0]` for a buffer that `sub rsp,
+  -- 32` just allocated.
+  --
+  -- Honouring these items moved `sp` down 16 and left all of those
+  -- displacements 16 too small. In `eita_handler_sload` that put the saved
+  -- `ra` at `sp+8` INSIDE the 32-byte buffer handed to `host->sload`, so the
+  -- callback's write destroyed the return address; the same skew reached
+  -- balance, selfbalance, extcodehash, blockhash, tload and calldataload --
+  -- every handler that gives a host callback somewhere to put a 256-bit
+  -- answer -- and all 49 sp-relative addresses in the emitted interpreter.
+  --
+  -- `ra` still has to be saved, because `jal` overwrites the register rather
+  -- than pushing: `callSaving` does it, immediately around the call and in a
+  -- slot BELOW anything the staging addressed off `sp`, which is why that one
+  -- is safe and this one was not.
+  | .stpFpLr      => ""
+  | .ldpFpLr      => ""
   | .spSub n      => ln s!"addi sp, sp, -{n}"
   | .spAdd n      => ln s!"addi sp, sp, {n}"
   | .addSp d n    => ln s!"addi {lo d}, sp, {n}" ++ ln s!"li   {hi d}, 0"
