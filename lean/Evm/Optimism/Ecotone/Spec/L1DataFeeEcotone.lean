@@ -60,9 +60,9 @@ def firstEcotoneBlock (l1BlobBaseFee baseFeeScalar blobBaseFeeScalar : Nat) : Bo
 theorem base_12000000_tx3 : l1FeeWei 1916 39963009028 1 1101 659851 = 84302607031 := by
   decide
 
-/-- The op-revm/op-geth vector: OP Mainnet block 118024092, tx
-    `0xa75ef696…63749c2` (op-revm `l1block.rs`
-    `calculate_tx_l1_cost_ecotone`): calldata gas 2456, fee 7306020222001. -/
+/-- A reference vector: OP Mainnet block 118024092, tx `0xa75ef696…63749c2`: calldata gas
+    2456, fee 7306020222001.
+    Source: op-revm `l1block.rs` `calculate_tx_l1_cost_ecotone` test vector (also op-geth). -/
 theorem op_118024092 :
     l1FeeWei 2456 47036678951 57422457042 1368 810949 = 7306020222001 := by
   decide

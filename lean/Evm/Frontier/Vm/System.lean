@@ -33,8 +33,8 @@
   table and every rule.
 
   **The rule a chain follows** (`Rule`): the addresses warm at the start and the gas price
-  GASPRICE reads. Ethereum is EELS (`eels`: none, the base fee). Arc follows arc-node
-  (revm's `run_system_call`), which warms the target: `Evm.Arc.Spec.BlockSystem.systemRule`
+  GASPRICE reads. Ethereum is EELS (`eels`: none, the base fee). Arc warms the target:
+  `Evm.Arc.Spec.BlockSystem.systemRule`
   — one owner per chain, the term takes it as a parameter.
 
   Stated choices (as `Tx`): the success touch of an existing empty target (EIP-161) is kept

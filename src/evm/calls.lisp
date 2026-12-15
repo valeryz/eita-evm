@@ -447,8 +447,8 @@
   "Chain override consulted by cb-selfdestruct BEFORE any state effect:
    (lambda (originator beneficiary balance)) → NIL to proceed, or
    (values :revert output-bytes) to make the frame REVERT with that output and
-   its remaining gas (Arc's arc_network_selfdestruct: zero-address / self-target /
-   blocklist / destructed-target rules, evm.rs opcode.rs). The base SELFDESTRUCT
+   its remaining gas (Arc: zero-address / self-target / blocklist / destructed-target
+   rules, Evm.Arc.Spec.NativeCoin.runSelfdestructCheck). The base SELFDESTRUCT
    gas is already charged by the native body; nothing else is charged.")
 
 (defparameter *frame-revert-buffers* (make-hash-table :test 'equalp)

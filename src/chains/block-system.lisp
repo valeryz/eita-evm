@@ -17,7 +17,7 @@
 ;;;; Default = Ethereum by fork. A chain that runs a different set installs
 ;;;; *chain-pre-block-hook* (Arc: EIP-2935 only) and/or *chain-post-block-hook* (Arc: the
 ;;;; SystemAccounting gas-values write; OP: nothing), and *chain-system-rule* when its system
-;;;; calls start differently (Arc: arc-node's revm). Observed records of system work carry
+;;;; calls start differently (Arc: Evm.Arc.Spec.BlockSystem.systemRule). Observed records of system work carry
 ;;;; tx index +preblock-tx+ (-1) / +postblock-tx+ (10^9), sorting around the txs.
 
 (in-package #:eita.chain)

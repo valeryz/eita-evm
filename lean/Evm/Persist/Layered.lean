@@ -136,6 +136,27 @@ theorem compose_run_view (hi run lo : List (Delta A S F)) (s : State A S F) :
   rw [applyAll_append, applyAll, applyAll_composeAll, List.append_assoc, applyAll_append,
     applyAll_append]
 
+/-- An incremental root check's dirty set (the keys of the layers above a verified anchor):
+    an account no layer mentions reads as it did at the anchor. -/
+theorem applyAll_untouched_acct (ds : List (Delta A S F)) (s : State A S F) (a : A)
+    (h : ∀ d ∈ ds, d.acct a = none) : (applyAll ds s).acct a = s.acct a := by
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    simp only [applyAll, apply, h d List.mem_cons_self, Option.getD_none]
+    exact ih fun d' hd => h d' (List.mem_cons_of_mem _ hd)
+
+/-- A slot no layer sets, of an account no layer wipes, reads as it did at the anchor. -/
+theorem applyAll_untouched_slot (ds : List (Delta A S F)) (s : State A S F) (a : A) (k : S)
+    (h : ∀ d ∈ ds, d.slot a k = none ∧ d.wiped a = false) :
+    (applyAll ds s).slot a k = s.slot a k := by
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    obtain ⟨h1, h2⟩ := h d List.mem_cons_self
+    simp only [applyAll, apply, h1, h2, Bool.false_eq_true, ite_false]
+    exact ih fun d' hd => h d' (List.mem_cons_of_mem _ hd)
+
 /-- The reader's account lookup (`stack-account`): the newest layer that mentions the
     address decides, else the base. -/
 def lookupAcct : List (Delta A S F) → State A S F → A → Option F
@@ -194,7 +215,7 @@ def Acct.isEmpty (f : Acct) : Bool := f.nonce == 0 && f.balance == 0 && f.code =
 def HasSto (s : State A S Acct) (a : A) : Prop := ∃ k, s.slot a k ≠ 0
 
 open Classical in
-/-- `merge-account`'s output for one address: what a base snapshot holds. -/
+/-- A base writer's output for one address (S1): what a base snapshot holds. -/
 noncomputable def mat (s : State A S Acct) : State A S Acct where
   acct a := match s.acct a with
     | none => if HasSto s a then some ⟨0, 0, ec, true⟩ else none
@@ -301,7 +322,7 @@ theorem view_mat_base (base : State A S Acct) (ds : List (Delta A S Acct))
       ih (fun d' h => hds d' (List.mem_cons_of_mem _ h))]
 
 /-- Major compaction: the layers `lo` (all at or below the compaction block) are merged
-    into the base, `base' = mat (applyAll lo base)` — `CompactOK`, the merge writer's
+    into the base, `base' = mat (applyAll lo base)` — `CompactOK`, `write-composed`'s
     contract. The layers above read the same over the new base. -/
 theorem compact_view (base : State A S Acct) (hi lo : List (Delta A S Acct))
     (hhi : ∀ d ∈ hi, FieldsCover d) :
@@ -587,6 +608,17 @@ theorem gc_keeps_resume_components {as : List Anchor} {fs : List FileEntry} {ps 
   obtain ⟨p, hp, hpr, hps⟩ := mem_dumpsOf_sealed.1 hs
   have hk : p.1 ∈ keep as (dumpsOf fs ps) := by
     rw [hpr]; exact List.mem_append_left _ (resume_mem_keepVerified h)
+  exact ⟨p, hp, hpr, pointStatus_sealed.1 (kept_point_sealed hD hp hk hps)⟩
+
+/-- The same for the restart point (`restartPoint`, what `recovery resume` names): GC never
+    takes a component of the newest layer chain a restart maps. -/
+theorem gc_keeps_restart_components {as : List Anchor} {fs : List FileEntry} {ps : List Point}
+    {D : List Comp} (hD : ∀ c ∈ D, c ∈ gcFiles as fs ps) {r : Nat}
+    (h : restartPoint as (dumpsOf fs ps) = .block r) :
+    ∃ p ∈ ps, p.1 = r ∧ p.2 ≠ [] ∧ ∀ c ∈ p.2, (c, DumpStatus.sealed) ∈ deleteFiles D fs := by
+  obtain ⟨hs, -⟩ := restart_sound h
+  obtain ⟨p, hp, hpr, hps⟩ := mem_dumpsOf_sealed.1 hs
+  have hk : p.1 ∈ keep as (dumpsOf fs ps) := by rw [hpr]; exact restart_mem_keep h
   exact ⟨p, hp, hpr, pointStatus_sealed.1 (kept_point_sealed hD hp hk hps)⟩
 
 end Files

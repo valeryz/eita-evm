@@ -1,8 +1,8 @@
 /-
   Evm.Arc.Spec.Pq — Arc's PQ precompile (0x1800…0004), clause by clause.
 
-  SOURCE OF TRUTH: arc-node `crates/pq-precompile/src/lib.rs` at 6e76402
-  (`run_pq_precompile`, L86-163). Line refs below are that file. The precompile
+  Source: arc-node 6e76402 crates/pq-precompile/src/lib.rs:86-163 (`run_pq_precompile`);
+  line refs below are that file. The precompile
   verifies an SLH-DSA-SHA2-128s (FIPS 205) signature and returns an ABI-encoded
   bool; it is in the provider's lookup from genesis on mainnet (Zero6-gated).
 
@@ -14,7 +14,7 @@
   right one, so no gas gate can catch it; only the returned bool (and whatever
   the caller does with it) diverges. Hence `Evm.Arc.Spec.Pq.isValid` is an
   OBSERVED input in the view, and the obligation it carries is discharged by
-  linking the same `slh-dsa` crate arc-node uses (rust/pq), not by a second
+  linking the same `slh-dsa` crate as Arc's client (rust/pq), not by a second
   implementation of SPHINCS+.
 
   Ported against the real chain call, which is also pinned as an example below:

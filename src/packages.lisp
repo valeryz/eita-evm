@@ -91,7 +91,7 @@
            #:spec-op-operator-fee #:spec-sweep-effect #:spec-tx-gas-used #:ts-refund
            #:spec-system-effect #:stream-block-begin! #:stream-checkpoint! #:stream-commit!
            #:stream-finalize! #:stream-rollback! #:touch! #:tx #:tx-access-list #:tx-auth-count
-           #:tx-auth-list #:tx-blob-hashes #:tx-chain-id #:tx-data #:tx-gas-limit
+           #:tx-auth-list #:tx-blob-hashes #:tx-chain-id #:tx-data #:tx-gas-limit #:tx-hash
            #:tx-gas-price #:tx-max-blob-fee #:tx-max-fee #:tx-max-priority #:tx-mint #:tx-nonce
            #:tx-r #:tx-s #:tx-sender #:tx-sender-recovered #:tx-source-hash #:tx-system-p #:tx-to #:tx-type #:tx-v
            #:tx-value #:verdict #:verifier-note! #:world-account-present-p))
@@ -113,7 +113,7 @@
            #:drop-stale-rootouts! #:fault-account! #:fault-slot! #:finish-anchors!
            #:genesis-base! #:hot-over-budget-p #:layer-due-p #:load-genesis-alloc #:make-world
            #:map-accts #:mpt-post-block-hook #:mpt-stop-worker #:nonce-clear! #:nonce-of
-           #:populate-world #:prune-dumps! #:resume-stack! #:rollback-to! #:root-check!
+           #:populate-world #:prune-dumps! #:queue-root-check! #:resume-stack! #:rollback-to! #:root-check! #:root-strip-0x
            #:root-check-poll! #:snapshot-dir
            #:stack-composition #:stop-background! #:storage-of #:u256 #:with-acct #:world
            #:world-accts #:world-state-root #:world-storage-get #:world-storage-set))
@@ -122,19 +122,16 @@
   (:documentation "Binary snapshots and delta layers (docs/state-snapshot-format.md, docs/layered-snapshots.md).")
   (:use #:cl)
   (:export
-           #:*foreign-layer* #:+empty-code-hash+ #:acct-fields #:advise-sequential #:component-of
-           #:component-path #:compose-accounts-2 #:compose-address #:compose-range #:composition-string #:hardware-threads
-           #:int->octets #:key-range #:layer-account #:layer-map-slots #:layer-path #:layer-slot
-           #:layer-tmp-path #:lookup-account #:lookup-account-h #:make-merge #:make-obuf #:make-run #:make-writer
-           #:mapping-sap #:merge-account #:merge-finish #:obuf-count #:obuf-free #:obuf-sap
-           #:octets->int #:parse-composition #:read-manifest #:release-range #:s1-included-p #:sap-be
-           #:snap #:snap-account #:snap-acct #:snap-block #:snap-close #:snap-code #:snap-content-hash
-           #:snap-dir #:snap-kind-p #:snap-layer-p #:snap-manifest
-           #:snap-map-account-storage #:snap-map-accounts #:snap-map-codes #:snap-map-storage
+           #:*foreign-layer* #:+empty-code-hash+ #:advise-sequential #:component-of
+           #:component-path #:compose-accounts-2 #:compose-range #:composition-string #:hardware-threads
+           #:int->octets #:key-range #:layer-path #:layer-tmp-path #:lookup-account #:lookup-account-h
+           #:make-run #:make-writer #:mapping-sap #:octets->int #:parse-composition #:read-manifest #:release-range #:s1-included-p #:sap-be
+           #:snap #:snap-acct #:snap-block #:snap-close #:snap-code #:snap-content-hash
+           #:snap-dir #:snap-kind-p #:snap-layer-p #:snap-manifest #:snap-map-codes
            #:snap-n-accounts #:snap-n-codes #:snap-n-slots #:snap-open #:snap-p #:snap-parent
-           #:snap-path #:snap-publish #:snap-run #:snap-sealed-p #:snap-slot #:snap-slot-map
-           #:snap-tmp-path #:snap-verify #:snap-version #:view-account #:view-account-h #:view-code
-           #:view-has-storage-p #:view-map-account-storage #:view-map-storage-h #:view-slot
+           #:snap-path #:snap-publish #:snap-run #:snap-sealed-p #:snap-slot-map
+           #:snap-tmp-path #:snap-verify #:verify-fences #:view-account #:view-account-h #:view-code
+           #:view-has-storage-p #:view-map-storage-h #:view-slot
            #:view-slot-h #:write-composed #:writer-account #:writer-finish #:writer-record
            #:writer-slot #:zero-bytes-p))
 
@@ -143,7 +140,7 @@
   (:use #:cl)
   (:export
            #:dumps-of #:gc-files #:gc-set #:read-anchors #:read-files #:read-points #:read-view
-           #:resolve #:resume-point #:run-gc #:run-resume))
+           #:checked-base-p #:resolve #:restart-point #:resume-point #:run-gc #:run-resume))
 
 (defpackage #:eita.mpt
   (:documentation "The Merkle-Patricia trie, mirrored from lean/Evm/Trie (receipts root, state-root oracles).")
@@ -157,11 +154,10 @@
 
 (defpackage #:eita.state.root
   (:documentation "The streaming state root of a snapshot stack (the anchors' root check; `eita check-root`), and
-   the root-gated import of another client's state (`eita import-reth`) and of a version 1 state
-   (`eita convert-snapshot`).")
+   the root-gated import of another client's state (`eita import-reth`).")
   (:use #:cl #:cffi)
   (:export
-           #:assemble #:convert-snapshot #:convert-stack #:dense-above-p #:frontier-subref #:import-main #:import-reth #:main
+           #:assemble #:dense-above-p #:frontier-read #:frontier-subref #:import-main #:import-reth #:main
            #:make-stack-trie #:snapshot-root
            #:st-finish #:st-push #:st-reset #:st-root-bytes))
 
@@ -191,10 +187,11 @@
   (:use #:cl #:cffi #:eita.native #:eita.core #:eita.evm #:eita.state #:eita.input)
   (:export
            #:*chain-header-foreign* #:*chain-id* #:*chain-spec* #:*full-state*
-           #:*receipts-unverifiable* #:*tx-receipt-extension* #:tx-envelope
+           #:*receipts-unverifiable* #:*tx-receipt-extension* #:tx-envelope #:envelope-hash
            #:*recent-headers* #:+postblock-tx+ #:+preblock-tx+ #:block-credit! #:block-ommers
            #:chain-spec-reorg-depth #:eip2935-store-parent-hash! #:ethereum-pre-block!
-           #:find-chain-spec #:header-record #:header-violation #:install-chain-spec!
+           #:fill-tx-hashes! #:find-chain-spec #:first-unverified-hash #:header-record
+           #:header-violation #:install-chain-spec!
            #:make-chain-spec #:receipts-block-begin! #:receipts-push! #:recover-senders! #:recover-tx-sender
            #:register-chain-spec #:replay-main #:run-post-block! #:run-pre-block! #:system-call
            #:verify-block-header))

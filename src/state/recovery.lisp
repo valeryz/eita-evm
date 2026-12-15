@@ -2,7 +2,7 @@
 ;;;;
 ;;;; The one owner of the resume point, the dump GC and the genesis guard:
 ;;;;
-;;;;   eita recovery resume <state-dir>   prints N | genesis | refuse
+;;;;   eita recovery resume <state-dir>   prints N | genesis | refuse (`restart-point`)
 ;;;;   eita recovery gc <state-dir>       deletes the GC set, prints it
 ;;;;   eita recovery peek <state-dir>     `resume` without the sync (observers)
 ;;;;
@@ -75,6 +75,23 @@
     (sort (loop for (b . st) in dumps
                 when (and (not (eq st :corrupt)) (not (member b keep))) collect b)
           #'<)))
+
+(defun clean-above-p (anchors v)
+  "Lean `cleanAbove`: no root check above V failed."
+  (loop for (b ok) in anchors always (or ok (<= b v))))
+
+(defun newest-from (dumps v)
+  "Lean `newestFrom`: the newest sealed dump, or V when none is newer."
+  (reduce #'max (sealed-blocks dumps) :initial-value v))
+
+(defun restart-point (anchors dumps)
+  "Lean `restartPoint`: what a restart resumes from — the newest sealed dump above the
+   verified floor `resume-point` (the layers frozen since it are the state the run was on
+   when it stopped; the next root check reads them), or the floor itself once a check above
+   it failed. Genesis and refuse are the floor's. Proved: restart_sound, restart_max,
+   restart_not_gc, gc_preserves_restart, gc_keeps_restart_components."
+  (let ((v (resume-point anchors dumps)))
+    (if (and (integerp v) (clean-above-p anchors v)) (newest-from dumps v) v)))
 
 ;;; Layered files (Lean Part D, Evm.Persist.Layered).
 
@@ -150,6 +167,12 @@
                       (and (= (length c) 1) (eq (first (first c)) :base)))))
              anchors)))
 
+(defun checked-base-p (base anchors)
+  "Did a passed root check read the base BASE, (:base B), alone or under an anchor's layers?"
+  (loop for (b ok hash) in anchors
+        thereis (and ok (member base (mapcar #'strip-hash (eita.state.snapshot:parse-composition hash b))
+                                :test #'equal))))
+
 (defun resolve (anchors files n)
   "The chain a resume from the sealed layer ending at N loads: that layer (the widest one
    ending there), then down to a verified base, through the widest layer ending at each
@@ -215,7 +238,7 @@
 (defun run-resume (dir &key (sync t))
   (when sync (sync-view dir))
   (multiple-value-bind (anchors dumps) (read-view dir)
-    (let ((r (resume-point anchors dumps)))
+    (let ((r (restart-point anchors dumps)))
       (format t "~(~A~)~%" r)
       r)))
 

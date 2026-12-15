@@ -18,8 +18,9 @@ message, same environment), and given the same child result
 * if it fails, it is out of gas, exactly when the gas left is below the term's charge.
 
 Assumptions, stated: the child never ends with more gas than it was given (`hmono`); the
-creator's stack has room for the result (`hlen`; the operands were just popped). Arc's chain
-veto is outside the theorem (its meaning is "no veto"). -/
+creator's stack has room for the result (`hlen`; the operands were just popped). The chain's
+frame-init hook is outside the theorem (`ctxOf` installs none); `Evm.CL.FrameHookProof` proves
+where it runs for any hook. -/
 
 set_option linter.unusedSimpArgs false
 
@@ -270,7 +271,7 @@ theorem term_failfast (hG : ¬ evm.gasLeft < base) (hov : ¬ (k ≥ 15 ∧ initC
       = { HState.ofEnv evm.env with gas := base, out := 0 } := by
   have hov' : ¬ (15 ≤ k ∧ maxInitCodeSize < initCode.size) := hov
   rcases hff with h | h | h <;>
-    simp [term, Stmt.run, GExp.eval, BExp.eval, WExp.eval, AExp.eval, ctxOf, hG, hov', h, HState.ofEnv,
+    simp [term, Stmt.run, Ctx.frameInitRun, GExp.eval, BExp.eval, WExp.eval, AExp.eval, ctxOf, hG, hov', h, HState.ofEnv,
       Evm.Frontier.State.getBalance]
 
 theorem term_rest (hG : ¬ evm.gasLeft < base) (hov : ¬ (k ≥ 15 ∧ initCode.size > maxInitCodeSize))
@@ -282,7 +283,7 @@ theorem term_rest (hG : ¬ evm.gasLeft < base) (hov : ¬ (k ≥ 15 ∧ initCode.
   have hov' : ¬ (15 ≤ k ∧ maxInitCodeSize < initCode.size) := hov
   simp only [not_or] at hff
   obtain ⟨h1, h2, h3⟩ := hff
-  simp [term, Stmt.run, GExp.eval, BExp.eval, WExp.eval, AExp.eval, ctxOf, hG, hov', HState.ofEnv,
+  simp [term, Stmt.run, Ctx.frameInitRun, GExp.eval, BExp.eval, WExp.eval, AExp.eval, ctxOf, hG, hov', HState.ofEnv,
     Evm.Frontier.State.getBalance, h1, h2, h3]
 
 end prelude

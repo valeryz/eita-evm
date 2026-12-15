@@ -55,7 +55,6 @@ action rollback (b t : blk) {
   -- (no finality assumption: a fork may reach below a compacted base still being checked)
   require (∃ c, instack c ∧ hi c = t) ∧ le t b                        -- @code snapshot-world.lisp@f1d29c6:507 T (@code snapshot-world.lisp@f1d29c6:509)
   require ∀ c, (instack c ∧ le (hi c) b) → le (hi c) t
-  require ∀ c, (instack c ∧ ¬ le (hi c) t) → ¬ fencing c             -- @code snapshot-world.lisp@f1d29c6:514 snap-close joins
   if ∃ c, instack c ∧ ¬ le (hi c) t ∧ ((crd c ∧ cpc ≠ CDone) ∨ wbelow c ∨ rset c) then bad_unmap := true
   if ∃ c, instack c ∧ ¬ le (hi c) t ∧ (cjob ≠ JNone ∨ cbase) ∧ c = cout then bad_delete := true
   -- @code snapshot-world.lisp@f1d29c6:515 rm -rf before rollback-chain! kills a check above T (its verdict is dropped)

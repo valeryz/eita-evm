@@ -5,17 +5,11 @@
 ;;;;      long prefixes so extensions appear at every depth), every size 0..64 and some
 ;;;;      large ones, pushed in sorted order, with a base depth of 0 and 1.
 ;;;;   2. snapshot == account-state-root: random accounts (storage, code, empty ones)
-;;;;      written as a binary snapshot and checked with 1 and 4 threads — the parallel
-;;;;      top-nibble path —, with 2048 buckets (the large-state layout), and a set whose
-;;;;      hashed keys share the top nibble (the single-trie path).
-;;;;      The same sets as version 2 bases (hashed key order, `make-writer`, the address
-;;;;      field zero as an import writes it): the streaming hashed-order root.
+;;;;      written as a base (hashed key order, `make-writer`, the address field zero as an
+;;;;      import writes it) and checked with 1 and 4 threads — the parallel top-nibble path
+;;;;      —, and a set whose hashed keys share the top nibble (the single-trie path).
 ;;;;      And `import-reth` over such a set streamed as rust/reth-export streams it: published
 ;;;;      with :root-checked under the right header root, quarantined under a wrong one.
-;;;;   3. giant-root == storage-root: random storages (0..70,000 slots, so both the 256-way
-;;;;      split and the degenerate single-trie path) read in place at an offset, alone
-;;;;      and with a random layer composition laid over them (rewrites, tombstones, new
-;;;;      slots), with 256 and 2048 bucket files (none left behind); then the snapshot oracles again with every storage built by giant-root.
 ;;;;
 ;;;; Run: (eita.test:run-all :only '("snapshot-root")), or (asdf:test-system "eita") for all suites.
 
@@ -123,16 +117,7 @@
                  code nil))))))
 
 (defun write-snapshot (dir accounts)
-  (let ((m (eita.state.snapshot:make-merge dir 1 7 nil nil)) (codes '()))
-    (dolist (a (sort (copy-list accounts) #'< :key #'first))
-      (destructuring-bind (addr nonce balance storage code empty) a
-        (let ((ch (if code (eita.state.snapshot:octets->int (eita.mpt::%keccak code)) eita.state.snapshot:+empty-code-hash+)))
-          (when code (push (cons ch code) codes))
-          (eita.state.snapshot:merge-account m addr :fields (list nonce balance ch empty) :slots storage))))
-    (eita.state.snapshot:merge-finish m codes)))
-
-(defun write-snapshot-2 (dir accounts)
-  "ACCOUNTS as a version 2 base (`make-writer`), by hashed key, with the address field zero
+  "ACCOUNTS as a base (`make-writer`), by hashed key, with the address field zero
    as an import from reth's hashed tables writes it."
   (let ((w (eita.state.snapshot:make-writer dir 1 7 "0x00")) (codes '()))
     (flet ((h (n width) (eita.mpt::%keccak (eita.mpt::int->be-bytes-fixed n width))))
@@ -146,17 +131,15 @@
             (eita.state.snapshot:writer-account w hkey 0 (if empty 1 0) nonce balance ch)))))
     (eita.state.snapshot:writer-finish w codes)))
 
-(defvar *v2* nil "Write the snapshots in format version 2 (hashed key order).")
-
-(defun oracle-snapshot (name accounts threads &key buckets)
+(defun oracle-snapshot (name accounts threads)
   (let* ((parent (format nil "/tmp/eita-test-snapshot-root-~D/" (sb-posix:getpid)))
          (dir (concatenate 'string parent "snap-7/"))
          (want (eita.mpt:bytes->hex
                 (eita.mpt:account-state-root
                  (mapcar (lambda (a) (list (first a) (second a) (third a) (fourth a) (fifth a))) accounts)))))
-    (funcall (if *v2* #'write-snapshot-2 #'write-snapshot) dir accounts)
+    (write-snapshot dir accounts)
     (dolist (th threads)
-      (multiple-value-bind (got expected na ns) (snapshot-root dir :threads th :buckets buckets)
+      (multiple-value-bind (got expected na ns) (snapshot-root dir :threads th)
         (declare (ignore expected))
         (check (string= got want) "~A, ~D threads: ~A vs ~A" name th got want)
         (check (= na (length accounts)) "~A: ~D accounts in the snapshot, ~D given" name na (length accounts))
@@ -170,92 +153,9 @@
   (oracle-snapshot "one" (list (random-account)) '(1 4))
   (oracle-snapshot "random" (loop repeat 500 collect (random-account)) '(1 4))
   (oracle-snapshot "wide" (loop repeat 9000 collect (random-account)) '(4))
-  (oracle-snapshot "2048 buckets" (loop repeat 3000 collect (random-account)) '(1 4) :buckets 2048)
   (oracle-snapshot "one top nibble" (loop repeat 40 collect (random-account :top-nibble 3)) '(1 4)))
 
-;;; ---------------------------------------------------------------- giant storages
-
-(defun slot-records (alist pad)
-  "ALIST ((slot . value) ...), ascending by slot, as 88-byte storage records after a
-   header and PAD unrelated records, in a malloc'd buffer (as a mapping or a composition
-   buffer holds them)."
-  (let* ((n (+ pad (length alist)))
-         (sap (cffi:foreign-alloc :uint8 :count (+ 4096 (* 88 (max 1 n))))))
-    (loop for (slot . value) in (append (loop for i below pad collect (cons i (1+ i))) alist)
-          for i from 0
-          do (let ((o (+ 4096 (* 88 i))))
-               (dotimes (j 20) (setf (sb-sys:sap-ref-8 sap (+ o j)) 7))
-               (dotimes (j 32)
-                 (setf (sb-sys:sap-ref-8 sap (+ o 20 j)) (ldb (byte 8 (* 8 (- 31 j))) slot)
-                       (sb-sys:sap-ref-8 sap (+ o 52 j)) (ldb (byte 8 (* 8 (- 31 j))) value)))
-               (dotimes (j 4) (setf (sb-sys:sap-ref-8 sap (+ o 84 j)) 0))))
-    sap))
-
-(defun random-slot () (if (zerop (random 2 *rng*)) (random 100000 *rng*) (random (expt 2 256) *rng*)))
-(defun random-word () (if (zerop (random 2 *rng*)) (1+ (random 255 *rng*)) (1+ (random (1- (expt 2 256)) *rng*))))
-
-(defun random-overlay (base n-new)
-  "A layer composition over BASE: a quarter of its slots rewritten (half of those to zero:
-   tombstones) and N-NEW other slots (a quarter zero), ascending."
-  (let ((seen (make-hash-table)) (out '()))
-    (dolist (kv base) (setf (gethash (car kv) seen) t)
-      (when (zerop (random 4 *rng*))
-        (push (cons (car kv) (if (zerop (random 2 *rng*)) 0 (random-word))) out)))
-    (loop repeat n-new
-          do (let ((s (random-slot)))
-               (unless (gethash s seen)
-                 (setf (gethash s seen) t)
-                 (push (cons s (if (zerop (random 4 *rng*)) 0 (random-word))) out))))
-    (sort out #'< :key #'car)))
-
-(defun oracle-giant ()
-  "giant-root over base records (and a layer composition laid over them) against the
-   from-scratch storage root of the model."
-  (format t "~&--- giant-root vs storage-root~%")
-  (let ((cases 0) (scratch (format nil "/tmp/eita-test-giant-root-~D/" (sb-posix:getpid))))
-    (ensure-directories-exist scratch)
-    (dolist (n '(0 1 2 3 5 17 40 300 5000 70000))
-      (dotimes (rep (if (> n 5000) 1 3))
-        (let* ((base (let ((h (make-hash-table)))
-                       (loop while (< (hash-table-count h) n) do (setf (gethash (random-slot) h) (random-word)))
-                       (sort (loop for k being the hash-keys of h using (hash-value v) collect (cons k v)) #'< :key #'car)))
-               (delta (random-overlay base (1+ (floor n 8))))
-               (model (let ((h (make-hash-table)))
-                        (dolist (kv base) (setf (gethash (car kv) h) (cdr kv)))
-                        (dolist (kv delta) (if (zerop (cdr kv)) (remhash (car kv) h) (setf (gethash (car kv) h) (cdr kv))))
-                        (loop for k being the hash-keys of h using (hash-value v) collect (cons k v))))
-               (pad (random 3 *rng*))
-               (bsap (slot-records base pad)) (dsap (slot-records delta 0)))
-          (unwind-protect
-               (loop for (what want-alist d nd) in (list (list "base" base nil 0)
-                                                          (list "base+layers" model dsap (length delta)))
-                     do (loop for (th nb) in '((1 nil) (4 nil) (4 2048))
-                              do (multiple-value-bind (root count)
-                                     (eita.state.root::giant-root th scratch bsap pad (length base)
-                                                                  :dsap d :nd nd :buckets nb)
-                                   (let ((want (eita.mpt:storage-root want-alist)))
-                                     (incf cases)
-                                     (check (equalp root want) "giant n=~D rep=~D ~A, ~D threads, ~A buckets: ~A vs ~A"
-                                            n rep what th nb (eita.mpt:bytes->hex root) (eita.mpt:bytes->hex want))
-                                     (check (= count (length want-alist)) "giant n=~D rep=~D ~A: ~D slots, want ~D"
-                                            n rep what count (length want-alist))
-                                     (check (null (directory (concatenate 'string scratch "*.*")))
-                                            "giant n=~D: bucket files left behind" n)))))
-            (cffi:foreign-free bsap) (cffi:foreign-free dsap)))))
-    (sb-posix:rmdir (string-right-trim "/" scratch))
-    (format t "~D cases~%" cases)))
-
-(defun oracle-snapshots-giant ()
-  "The snapshot oracles with every non-empty storage built by giant-root."
-  (format t "~&--- snapshots, every storage by giant-root~%")
-  (let ((big eita.state.root::*big*))
-    (setf eita.state.root::*big* 0)      ; global: the pool threads read it
-    (unwind-protect (oracle-snapshots) (setf eita.state.root::*big* big))))
-
-(defun oracle-snapshots-2 ()
-  "The snapshot oracles over version 2 bases: the hashed-order root (`snapshot-root-2`)."
-  (format t "~&--- version 2 snapshots~%")
-  (let ((*v2* t)) (oracle-snapshots)))
+;;; ---------------------------------------------------------------- import
 
 (defun write-export-stream (path accounts root)
   "ACCOUNTS as rust/reth-export would stream them, header stateRoot ROOT (hex)."
@@ -311,10 +211,7 @@
 (defun main ()
   (oracle-stack-trie)
   (oracle-snapshots)
-  (oracle-snapshots-2)
   (oracle-import)
-  (oracle-giant)
-  (oracle-snapshots-giant)
   (format t "~%==============================~%")
   (if (zerop *failures*)
       (format t "ALL ORACLES PASS~%")

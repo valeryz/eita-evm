@@ -31,7 +31,7 @@
 
 use alloy_primitives::{keccak256, B256, KECCAK256_EMPTY};
 use eyre::{bail, eyre, Result};
-use reth_db::{open_db_read_only, mdbx::DatabaseArguments, tables};
+use reth_db::{open_db_read_only, mdbx::{DatabaseArguments, MaxReadTransactionDuration}, tables};
 use reth_db_api::{
     cursor::DbCursorRO,
     database::Database,
@@ -61,7 +61,12 @@ fn main() -> Result<()> {
         bail!("usage: eita-reth-export --datadir DIR --chain-id N");
     };
 
-    let db = open_db_read_only(datadir.join("db"), DatabaseArguments::default())?;
+    // one read transaction walks the whole state (hours on a large chain): no read timeout
+    // (reth's default closes a read transaction after 5 minutes)
+    let db = open_db_read_only(
+        datadir.join("db"),
+        DatabaseArguments::default().with_max_read_transaction_duration(Some(MaxReadTransactionDuration::Unbounded)),
+    )?;
     let tx = db.tx()?;
 
     let finish = tx

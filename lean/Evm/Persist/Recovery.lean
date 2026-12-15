@@ -299,6 +299,183 @@ theorem gc_bounded (as : List Anchor) (ds : List Dump) :
   · simp only [keep, keepVerified, keepAbove, List.length_append, List.length_take]
     omega
 
+/-! ### Restart point
+
+`resumePoint` is the verified floor `v`. A restart runs on from the NEWEST sealed dump above
+it: the dumps frozen since `v` (every layer point; at the tip every block) are the state the
+replay was running on when it stopped, unverified exactly as they were then, and the next
+anchor's root check reads them as it would have. Only while no root check above `v` failed:
+after a failed verdict the restart is `v` itself, which re-executes and meets the mismatch
+again (the operator bisects `v`..the failure). -/
+
+/-- No root check above `v` failed. -/
+def cleanAbove (as : List Anchor) (v : Nat) : Bool := as.all (fun a => a.ok || decide (a.block ≤ v))
+
+/-- The newest sealed dump, or `v` when none is newer. -/
+def newestFrom (ds : List Dump) (v : Nat) : Nat := (sealedBlocks ds).foldr max v
+
+/-- `restart-point`: what `recovery resume` names. -/
+def restartPoint (as : List Anchor) (ds : List Dump) : Resume :=
+  match resumePoint as ds with
+  | .block v => .block (if cleanAbove as v then newestFrom ds v else v)
+  | r => r
+
+theorem foldr_max_bounds (l : List Nat) (v : Nat) :
+    v ≤ l.foldr max v ∧ (∀ x ∈ l, x ≤ l.foldr max v) ∧ (l.foldr max v = v ∨ l.foldr max v ∈ l) := by
+  induction l with
+  | nil => simp
+  | cons a t ih =>
+    obtain ⟨h1, h2, h3⟩ := ih
+    simp only [List.foldr_cons, List.mem_cons]
+    refine ⟨by omega, ?_, ?_⟩
+    · rintro x (rfl | hx)
+      · omega
+      · have := h2 x hx; omega
+    · rcases Nat.le_total a (t.foldr max v) with h | h
+      · rw [Nat.max_eq_right h]; rcases h3 with e | e
+        · exact Or.inl e
+        · exact Or.inr (Or.inr e)
+      · rw [Nat.max_eq_left h]; exact Or.inr (Or.inl rfl)
+
+theorem foldr_max_le {l : List Nat} {v m : Nat} (hv : v ≤ m) (hl : ∀ x ∈ l, x ≤ m) :
+    l.foldr max v ≤ m := by
+  induction l with
+  | nil => simpa using hv
+  | cons a t ih =>
+    simp only [List.foldr_cons]
+    have := hl a List.mem_cons_self
+    have := ih (fun x hx => hl x (List.mem_cons_of_mem _ hx))
+    omega
+
+theorem restartPoint_eq {as : List Anchor} {ds : List Dump} {r : Nat} :
+    restartPoint as ds = .block r ↔
+      ∃ v, resumePoint as ds = .block v ∧ r = (if cleanAbove as v then newestFrom ds v else v) := by
+  unfold restartPoint
+  cases resumePoint as ds with
+  | block v =>
+    constructor
+    · intro e; cases e; exact ⟨v, rfl, rfl⟩
+    · rintro ⟨w, e, rfl⟩; cases e; rfl
+  | genesis => simp
+  | refuse => simp
+
+/-- Genesis and refuse are `resumePoint`'s, unchanged. -/
+theorem restart_genesis_iff {as : List Anchor} {ds : List Dump} :
+    restartPoint as ds = .genesis ↔ verified as = [] := by
+  rw [← resume_genesis_iff]; unfold restartPoint
+  cases resumePoint as ds <;> simp
+
+theorem cleanAbove_iff {as : List Anchor} {v : Nat} :
+    cleanAbove as v = true ↔ ∀ a ∈ as, a.ok = true ∨ a.block ≤ v := by
+  simp [cleanAbove]
+
+/-- The restart point is sealed, not behind the verified floor, and above it only when no
+    root check above the floor failed. -/
+theorem restart_sound {as : List Anchor} {ds : List Dump} {r : Nat}
+    (h : restartPoint as ds = .block r) :
+    (r, DumpStatus.sealed) ∈ ds ∧ ∃ v, resumePoint as ds = .block v ∧ v ≤ r ∧
+      (r = v ∨ ∀ a ∈ as, a.ok = true ∨ a.block ≤ v) := by
+  obtain ⟨v, hv, rfl⟩ := restartPoint_eq.1 h
+  have hvs := (resume_sound hv).2
+  by_cases hc : cleanAbove as v = true
+  · simp only [hc, ite_true]
+    obtain ⟨h1, -, h3⟩ := foldr_max_bounds (sealedBlocks ds) v
+    refine ⟨?_, v, hv, h1, Or.inr (cleanAbove_iff.1 hc)⟩
+    rcases h3 with e | e
+    · unfold newestFrom; rw [e]; exact hvs
+    · exact mem_sealedBlocks.1 e
+  · simp only [hc]; exact ⟨hvs, v, hv, Nat.le_refl _, Or.inl rfl⟩
+
+/-- It is the newest sealed dump when no check above the floor failed. -/
+theorem restart_max {as : List Anchor} {ds : List Dump} {r v b : Nat}
+    (h : restartPoint as ds = .block r) (hv : resumePoint as ds = .block v)
+    (hc : cleanAbove as v = true) (hb : (b, DumpStatus.sealed) ∈ ds) : b ≤ r := by
+  obtain ⟨v', hv', rfl⟩ := restartPoint_eq.1 h
+  rw [hv] at hv'; cases hv'
+  simp only [hc, ite_true]
+  exact (foldr_max_bounds _ _).2.1 b (mem_sealedBlocks.2 hb)
+
+/-- The maximum of a list is the head of its descending sort (and in its first two). -/
+theorem max_mem_take_descSort {S : List Nat} {r : Nat} (hr : r ∈ S) (hmax : ∀ x ∈ S, x ≤ r) :
+    ((descSort S).take 2).head? = some r ∧ r ∈ (descSort S).take 2 := by
+  have hpw := descSort_pairwise S
+  have hr' : r ∈ descSort S := mem_descSort.2 hr
+  have hmemL : ∀ x, x ∈ descSort S → x ∈ S := fun _ => mem_descSort.1
+  generalize descSort S = L at hpw hr' hmemL
+  cases L with
+  | nil => simp at hr'
+  | cons x rest =>
+    have hxle : x ≤ r := hmax x (hmemL x List.mem_cons_self)
+    have hx : x = r := by
+      rcases List.mem_cons.1 hr' with e | hr''
+      · exact e.symm
+      · have := (List.pairwise_cons.1 hpw).1 r hr''; omega
+    subst hx; simp
+
+theorem keepVerified_head {as : List Anchor} {ds : List Dump} {v : Nat}
+    (h : resumePoint as ds = .block v) : (keepVerified as ds).head? = some v := by
+  have ⟨hv, hs⟩ := resume_sound h
+  unfold keepVerified
+  refine (max_mem_take_descSort ?_ ?_).1
+  · simp [mem_sealedBlocks, hs, hv]
+  · intro x hx
+    simp only [List.mem_filter, mem_sealedBlocks, decide_eq_true_eq] at hx
+    exact resume_max h hx.2 hx.1
+
+/-- The restart point is kept: the verified floor, or the newest of the dumps above it. -/
+theorem restart_mem_keep {as : List Anchor} {ds : List Dump} {r : Nat}
+    (h : restartPoint as ds = .block r) : r ∈ keep as ds := by
+  obtain ⟨hs, v, hv, hvr, hor⟩ := restart_sound h
+  by_cases e : r = v
+  · subst e; exact List.mem_append_left _ (resume_mem_keepVerified hv)
+  · have hc : cleanAbove as v = true := by
+      rcases hor with e' | hc
+      · exact absurd e' e
+      · exact cleanAbove_iff.2 hc
+    have hnv : r ∉ verified as := fun hrv => e (Nat.le_antisymm (resume_max hv hrv hs) hvr)
+    apply List.mem_append_right
+    unfold keepAbove
+    simp only [keepVerified_head hv, Option.all_some]
+    refine (max_mem_take_descSort ?_ ?_).2
+    · simp only [List.mem_filter, mem_sealedBlocks, Bool.and_eq_true, decide_eq_true_eq]
+      exact ⟨hs, hnv, by omega⟩
+    · intro x hx
+      simp only [List.mem_filter, mem_sealedBlocks] at hx
+      exact restart_max h hv hc hx.1
+
+/-- GC never deletes the restart point. -/
+theorem restart_not_gc {as : List Anchor} {ds : List Dump} {r : Nat}
+    (h : restartPoint as ds = .block r) : r ∉ gcSet as ds := by
+  rw [mem_gcSet]
+  rintro ⟨-, -, -, hk⟩
+  exact hk (restart_mem_keep h)
+
+/-- Running GC leaves the restart point exactly where it was. -/
+theorem gc_preserves_restart (as : List Anchor) (ds : List Dump) :
+    restartPoint as (applyGc as ds) = restartPoint as ds := by
+  have hres := gc_preserves_resume as ds
+  unfold restartPoint
+  rw [hres]
+  cases hv : resumePoint as ds with
+  | genesis => rfl
+  | refuse => rfl
+  | block v =>
+    by_cases hc : cleanAbove as v = true
+    · simp only [hc, ite_true, Resume.block.injEq]
+      have hr : restartPoint as ds = .block (newestFrom ds v) := by simp [restartPoint, hv, hc]
+      have hrs := (restart_sound hr).1
+      have hrd : (newestFrom ds v, DumpStatus.sealed) ∈ applyGc as ds :=
+        mem_applyGc.2 ⟨hrs, Or.inr (restart_not_gc hr)⟩
+      apply Nat.le_antisymm
+      · apply foldr_max_le (foldr_max_bounds _ _).1
+        intro x hx
+        exact restart_max hr hv hc (mem_applyGc.1 (mem_sealedBlocks.1 hx)).1
+      · obtain ⟨-, h2, h3⟩ := foldr_max_bounds (sealedBlocks ds) v
+        rcases h3 with e | e
+        · unfold newestFrom; rw [e]; exact (foldr_max_bounds _ _).1
+        · exact (foldr_max_bounds _ _).2.1 _ (mem_sealedBlocks.2 hrd)
+    · simp [hc]
+
 /-! ## Part 2 — files, fsync and crashes; atomic publication
 
 The fs model is the trust surface: what survives a crash.

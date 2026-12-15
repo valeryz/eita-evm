@@ -27,8 +27,9 @@ to the fork point b invalidates every component with a block above b).
 
 Threads: the replay thread (freeze!, the stack's lock-free reads, compaction-step!, the root
 check's spawn and collection, prune-dumps!/live-components, close-retired!, collect-written!,
-rollback-to!; one step at a time), the layer writer, the compactor, the `eita check-root`
-process, and the resumed base's fence thread. Each action is one atomic step of one thread.
+rollback-to!; one step at a time), the layer writer, the compactor and the `eita check-root`
+process. Each action is one atomic step of one thread. (A snap's fences are read from its
+files when it is opened: no fence thread.)
 -/
 
 open Veil
@@ -65,9 +66,6 @@ relation instack : comp → Bool
 relation valid : comp → Bool
 relation disk : comp → Bool             -- its directory exists
 relation mapped : comp → Bool           -- an open snap (its files mmapped)
-relation fencing : comp → Bool          -- snap-open :background's fence thread running
-relation fbuilt : comp → Bool           -- the fence's contents written
-relation fpub : comp → Bool             -- (snap-acct-fence s) published
 relation retired : comp → Bool          -- in *retired*
 relation written : comp → Bool          -- in *written*
 relation queued : comp → Bool           -- in *writer-pipe*
@@ -101,7 +99,6 @@ individual bad_delete : Bool            -- GC/rollback removed the dir of a live
 individual bad_rc : Bool                -- a dir deleted under a root check whose verdict counts
 individual bad_tables : Bool            -- a RAM layer's tables dropped while reachable
 individual bad_read : Bool              -- a read of an unmapped snap / a cut RAM layer
-individual bad_fence : Bool             -- a lookup through a fence not yet built
 individual bad_swap : Bool              -- a compaction's run no longer in the stack at its swap
 individual werr : Bool                  -- *writer-error* (rename/open: No such file)
 individual cerr : Bool                  -- *compactor-error*
@@ -121,9 +118,6 @@ after_init {
   valid C := true
   disk C := C = c0
   mapped C := C = c0
-  fencing C := C = c0     -- resume-stack! → open-composition: snap-open :fence :background
-  fbuilt C := false
-  fpub C := false
   retired C := false
   written C := false
   queued C := false
@@ -155,7 +149,6 @@ after_init {
   bad_rc := false
   bad_tables := false
   bad_read := false
-  bad_fence := false
   bad_swap := false
   werr := false
   cerr := false
@@ -177,9 +170,6 @@ action freeze (l : comp) (n : blk) {
   valid l := true
   disk l := false
   mapped l := false
-  fencing l := false
-  fbuilt l := false
-  fpub l := false
   retired l := false
   written l := false
   instack l := true                      -- @code freeze!/push (cons l *layers*) under *stack-lock*
@@ -239,25 +229,12 @@ action d_read (c : comp) {               -- eita.state.snapshot::view-* over the
   require dpc = DIn ∧ rset c
   if rram c ∧ tables c = false then bad_read := true
   if rram c = false ∧ mapped c = false then bad_read := true
-  if rram c = false ∧ fpub c ∧ fbuilt c = false then bad_fence := true
 }
 action d_end {
   require dpc = DIn
   rset C := false
   rram C := false
   dpc := DIdle
-}
-
-/-! ## The resumed base's fence thread: @code snap-open/background → @code snap-open/fences -/
-action f_build (c : comp) {              -- @code snap-open/build build-fence over the mappings
-  require fencing c ∧ ¬ fbuilt c
-  if mapped c = false then bad_read := true
-  fbuilt c := true
-}
-action f_pub (c : comp) {                -- @code snap-open/publish barrier, then the pointer; the thread ends
-  require fencing c ∧ fbuilt c
-  fpub c := true
-  fencing c := false
 }
 
 /-! ## Replay thread: @code compaction-step! starts a job (→ @code start-compaction!) -/
@@ -282,9 +259,6 @@ action start_minor (a z o : comp) {      -- @code compaction-step!/minor (run: @
     valid o := false
   disk o := false
   mapped o := false
-  fencing o := false
-  fbuilt o := false
-  fpub o := false
   retired o := false
   written o := false
   queued o := false
@@ -315,9 +289,6 @@ action start_major (z o : comp) {        -- @code compaction-step!/major (run: @
     valid o := false
   disk o := false
   mapped o := false
-  fencing o := false
-  fbuilt o := false
-  fpub o := false
   retired o := false
   written o := false
   queued o := false
@@ -430,7 +401,6 @@ action rc_pass_base_nomember {           -- @code compaction-swap!/refuse no lay
   require gpc = GIdle ∧ dpc = DIdle
   require rpc = RExit ∧ rbase
   require ∀ d, (instack d ∧ ¬ isbase d) → hi d ≠ hi cout
-  require ¬ fencing cout                 -- snap-close joins the fence thread (@code snap-close/join)
   if instack cout ∨ crd cout then bad_unmap := true
   mapped cout := false
   disk cout := false
@@ -452,7 +422,6 @@ action rc_norun_stack {                  -- @code root-check-finish!/norun could
 action rc_norun_base {                   -- @code root-check-finish!/norun-base a :base one closes *compacting-base*
   require gpc = GIdle ∧ dpc = DIdle
   require rpc = RExit ∧ rbase
-  require ¬ fencing cout                 -- snap-close joins the fence thread (@code snap-close/join)
   if instack cout ∨ crd cout then bad_unmap := true
   mapped cout := false
   cbase := false
@@ -485,7 +454,7 @@ action g_done {
 action close_retired {
   require gpc = GIdle ∧ dpc = DIdle
   require wpc = WIdle ∧ cpc = CNone      -- @code close-retired!/guard (not *writer-busy*) (null *compactor*)
-  require ∀ c, retired c → ¬ fencing c   -- @code close-retired!/close snap-close joins the fence thread (@code snap-close/join)
+  -- @code close-retired!/close
   if ∃ c, retired c ∧ (instack c ∨ crd c ∨ wbelow c) then bad_unmap := true
   mapped C := decide $ mapped C ∧ ¬ retired C
   retired C := false
@@ -517,7 +486,7 @@ action rollback (b t : blk) {
   require $window                                                     -- the fork bound: the variant's
   require (∃ c, instack c ∧ hi c = t) ∧ le t b                        -- @code rollback-to!/keep T (@code rollback-to!/top)
   require ∀ c, (instack c ∧ le (hi c) b) → le (hi c) t
-  require ∀ c, (instack c ∧ ¬ le (hi c) t) → ¬ fencing c             -- @code rollback-to!/close snap-close joins
+  -- @code rollback-to!/close snap-close of the dropped layers
   if ∃ c, instack c ∧ ¬ le (hi c) t ∧ ((crd c ∧ cpc ≠ CDone) ∨ wbelow c ∨ rset c) then bad_unmap := true
   if ∃ c, instack c ∧ ¬ le (hi c) t ∧ (cjob ≠ JNone ∨ cbase) ∧ c = cout then bad_delete := true
   -- @code rollback-to!/kill @code kill-root-check!: a check above T is killed first, its
@@ -528,7 +497,7 @@ action rollback (b t : blk) {
   -- @code rollback-to!/discard @code discard-compacting-base!: a pending base above T is closed, deleted
   -- and forgotten (@code discard-compacting-base!/forget) with its due check (@code discard-compacting-base!/due);
   -- at or below T it stays (its layer at M is kept)
-  if cbase ∧ ¬ le (hi cout) t ∧ ((rpc ≠ RNone ∧ rcr cout) ∨ fencing cout ∨ crd cout ∨ rset cout) then bad_unmap := true
+  if cbase ∧ ¬ le (hi cout) t ∧ ((rpc ≠ RNone ∧ rcr cout) ∨ crd cout ∨ rset cout) then bad_unmap := true
   disk C := decide $ disk C ∧ ¬ (cbase ∧ C = cout ∧ ¬ le (hi cout) t)
   mapped C := decide $ mapped C ∧ ¬ (cbase ∧ C = cout ∧ ¬ le (hi cout) t)
   due := decide $ due ∧ le (hi cout) t
@@ -559,14 +528,14 @@ safety [stack_live]
 -- no thread unmaps, deletes, cuts or reads what another still uses; no rename/open failure
 safety [no_hazard]
     bad_unmap = false ∧ bad_delete = false ∧ bad_rc = false ∧ bad_tables = false ∧ bad_read = false ∧
-    bad_fence = false ∧ bad_swap = false ∧ werr = false ∧ cerr = false)
+    bad_swap = false ∧ werr = false ∧ cerr = false)
 
 /-- The inductive invariant behind the safety properties (the fixed variants). -/
 macro "compaction_invariant" : command => `(
 -- the inductive invariant behind the safety properties
 -- allocation and shape (unused_idle, ptrs_used, base_lo, layer_span, retired_out)
 invariant [alloc]
-    (fresh C → ¬ instack C ∧ ¬ queued C ∧ ¬ retired C ∧ ¬ written C ∧ ¬ crd C ∧ ¬ rcr C ∧ ¬ wbelow C ∧ ¬ rset C ∧ ¬ fencing C ∧ ¬ disk C ∧ ¬ mapped C ∧ ¬ ram C) ∧
+    (fresh C → ¬ instack C ∧ ¬ queued C ∧ ¬ retired C ∧ ¬ written C ∧ ¬ crd C ∧ ¬ rcr C ∧ ¬ wbelow C ∧ ¬ rset C ∧ ¬ disk C ∧ ¬ mapped C ∧ ¬ ram C) ∧
     (¬ fresh wl ∧ ¬ fresh cout ∧ ¬ fresh ca ∧ ¬ fresh cz) ∧
     (isbase C → lo C = h0) ∧
     (¬ fresh C ∧ ¬ isbase C → le (lo C) (hi C) ∧ lo C ≠ hi C) ∧
@@ -588,14 +557,14 @@ invariant [compactor]
     (cjob = JNone ↔ cpc = CNone) ∧
     (cpc ≠ CFail) ∧
     (crd C → cjob ≠ JNone ∧ instack C ∧ ¬ ram C ∧ le (hi C) (hi cout)) ∧
-    (cjob ≠ JNone → ¬ instack cout ∧ ¬ retired cout ∧ ¬ ram cout ∧ ¬ queued cout ∧ ¬ written cout ∧ ¬ crd cout ∧ ¬ fencing cout ∧ valid cout ∧ le (hi cout) fin ∧ instack cz ∧ crd cz ∧ ¬ isbase cz ∧ hi cz = hi cout) ∧
+    (cjob ≠ JNone → ¬ instack cout ∧ ¬ retired cout ∧ ¬ ram cout ∧ ¬ queued cout ∧ ¬ written cout ∧ ¬ crd cout ∧ valid cout ∧ le (hi cout) fin ∧ instack cz ∧ crd cz ∧ ¬ isbase cz ∧ hi cz = hi cout) ∧
     ((cpc = COpen ∨ cpc = CDone) → disk cout) ∧
     (cpc = CDone → mapped cout) ∧
     (cjob = JMinor → crd ca ∧ lo ca = lo cout ∧ ¬ isbase ca ∧ ¬ isbase cout) ∧
     (cjob = JMinor ∧ instack C ∧ ¬ le (hi C) (lo cout) ∧ le (hi C) (hi cout) → crd C) ∧
     (cjob = JMinor ∧ crd C → ¬ le (hi C) (lo cout)) ∧
     (cjob = JMajor → isbase cout) ∧
-    (cbase → cjob = JNone ∧ isbase cout ∧ ¬ instack cout ∧ ¬ retired cout ∧ ¬ ram cout ∧ ¬ queued cout ∧ ¬ written cout ∧ ¬ fencing cout ∧ disk cout ∧ mapped cout ∧ valid cout ∧ le (hi cout) fin ∧ instack cz ∧ ¬ isbase cz ∧ ¬ ram cz ∧ hi cz = hi cout)
+    (cbase → cjob = JNone ∧ isbase cout ∧ ¬ instack cout ∧ ¬ retired cout ∧ ¬ ram cout ∧ ¬ queued cout ∧ ¬ written cout ∧ disk cout ∧ mapped cout ∧ valid cout ∧ le (hi cout) fin ∧ instack cz ∧ ¬ isbase cz ∧ ¬ ram cz ∧ hi cz = hi cout)
 -- root checks (rc_none, rc_stack, rc_stack_not_cout, rc_base, due_cbase)
 invariant [root_check]
     (rpc = RNone → ¬ rcr C) ∧
@@ -610,10 +579,6 @@ invariant [gc_pins]
 invariant [fault]
     (dpc = DIn ∧ rset C → (rram C → tables C) ∧ (¬ rram C → mapped C)) ∧
     (dpc = DIdle → ¬ rset C)
--- the fence thread (fence_order, fencing_mapped)
-invariant [fence]
-    (fpub C → fbuilt C) ∧
-    (fencing C → mapped C)
 )
 
 /-- Every theorem `#gen_theorems` added to module `m`, and the axioms they rest on (expected:

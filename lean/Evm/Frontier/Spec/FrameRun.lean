@@ -107,9 +107,8 @@ def IsReturnStep (evm evm' : Evm) : Prop :=
     `Instructions.isValidJumpDest` (cached-bitmap check with
     linear-scan fallback) rather than the ground-truth
     `Runtime.isJumpDest` scan, so handler/IR/spec agree
-    definitionally. The bitmap-correctness obligation
-    (`jumpDestBitmap` agrees with `validJumpDests`) is deliberately
-    OUTSIDE these relations — see the note on `isValidJumpDest`. -/
+    definitionally; `isValidJumpDest_of_bitmap` reduces it to the
+    scan for a frame built by `Evm.fresh`. -/
 
 def IsJumpStep (evm evm' : Evm) : Prop :=
   ∃ dest rest,

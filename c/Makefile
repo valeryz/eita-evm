@@ -98,7 +98,7 @@ BASELIB := libeita_base.$(LIBEXT)
 
 all: $(LIB) $(KBATCH) $(PQLIB) $(BASELIB)
 
-## Arc's PQ precompile (0x1800…0004) verifies SLH-DSA-SHA2-128s. arc-node does it
+## Arc's PQ precompile (0x1800…0004, Evm.Arc.Spec.Pq) verifies SLH-DSA-SHA2-128s, done
 ## with the `slh-dsa` crate, and FIPS 205 SLH-DSA is NOT SPHINCS+ round-3.1 (the
 ## message is prefixed with a domain separator and context length), so a lookalike
 ## C library would return the opposite bool at identical gas — undetectable by any

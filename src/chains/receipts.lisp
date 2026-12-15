@@ -204,6 +204,21 @@
           (dolist (r rs) (when (typep r 'error) (error r)))
           (let ((fails (remove nil rs))) (and fails (reduce #'min fails)))))))
 
+(defun envelope-hash (envelope)
+  "A tx's hash: keccak of its EIP-2718 envelope (`tx-envelope`), as an integer."
+  (octets-int (keccak256-bytes envelope)))
+
+(defun first-unverified-hash (txs &optional (envelopes (mapcar #'tx-envelope txs)))
+  "The index of the first tx in TXS whose hash is not keccak(its envelope), or NIL. The hash
+   is input like the sender: a source's hash (an RPC node's, an exporter's) or a hash-less
+   source's 0 is caught here, tied to the header by the envelopes' transactionsRoot."
+  (loop for tx in txs for e in envelopes for i from 0
+        unless (eql (tx-hash tx) (envelope-hash e)) return i))
+
+(defun fill-tx-hashes! (txs)
+  "Each hash from the envelope, for a source that carries none (fixtures)."
+  (dolist (tx txs) (setf (tx-hash tx) (envelope-hash (tx-envelope tx)))))
+
 (defun first-unverified-sender (txs)
   "The index of the first tx in TXS whose sender its signature does not recover, or NIL."
   (first-failing-tx txs #'tx-sender-verified-p))
@@ -245,7 +260,7 @@
    pre-Byzantium per-tx roots; nor the bloom after a skipped tx), the
    blobGasUsed, the requestsHash (Prague+, after the post-block system calls; a chain that
    runs no request calls has none, i.e. the empty hash), and the body against the header:
-   transactionsRoot, withdrawalsRoot, every tx's sender (its signature's). Returns the header fields we do NOT reproduce — NIL
+   transactionsRoot, withdrawalsRoot, every tx's hash (its envelope's) and sender (its signature's). Returns the header fields we do NOT reproduce — NIL
    when the block reproduced. A field the header lacks must be one we have nothing for; a
    field the chain defines otherwise (FOREIGN, the block's *chain-header-foreign*) is not compared."
   (let* ((bad '())
@@ -264,7 +279,10 @@
       (check "requestsHash" (if hdr-requests
                                 (equalp (or requests-hash (requests-hash '())) hdr-requests)
                                 (null requests-hash)))
-      (check "transactionsRoot" (equalp (list-root (mapcar #'tx-envelope (blk-txs blk))) (blk-transactions-root blk)))
+      (let ((envelopes (mapcar #'tx-envelope (blk-txs blk))))
+        (check "transactionsRoot" (equalp (list-root envelopes) (blk-transactions-root blk)))
+        (let ((i (first-unverified-hash (blk-txs blk) envelopes)))
+          (check (format nil "the hash of tx ~D" i) (null i))))
       (let ((i (first-unverified-sender (blk-txs blk))))
         (check (format nil "the sender of tx ~D" i) (null i)))
       (check "withdrawalsRoot" (if hdr-wroot

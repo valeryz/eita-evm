@@ -191,7 +191,7 @@ def main : IO Unit := do
     , ("spec-hoodi-fork-ord",    "(ts)",                          Evm.CL.ForkEmit.hoodiForkOrd)
     -- a devnet's: Cancun, then its genesis.json times (Evm.Fork.ofTimes; proved in Evm.CL.ForkEmit)
     , ("spec-times-fork-ord",    "(ts prague osaka bpo1 bpo2)",   Evm.CL.ForkEmit.timesForkOrd)
-    -- Circle Arc native-USDC precompiles (Evm.Arc.Spec.NativeCoin; arc-nodee76402).
+    -- Circle Arc native-USDC precompiles (Evm.Arc.Spec.NativeCoin).
     -- Circle Arc post-block compute_gas_values (Evm.Arc.Spec.BlockSystem; proved = the spec)
     , ("spec-arc-smoothed-gas-used", "(gas-used smoothed-parent alpha have-params)", Evm.Arc.Spec.BlockSystem.smoothedGasUsedExpr)
     , ("spec-arc-next-base-fee", "(gas-used gas-limit base-fee smoothed-parent have-params alpha k-rate inv-elasticity min-fee max-fee)", Evm.Arc.Spec.BlockSystem.nextBaseFeeExpr)
@@ -209,7 +209,7 @@ def main : IO Unit := do
     , ("spec-arc-subcall-dispatch-cost","()",         Evm.Arc.Spec.NativeCoin.subcallDispatchCostExpr)
     , ("spec-arc-blocklist-event-gas", "()",          Evm.Arc.Spec.NativeCoin.blocklistEventGasExpr)
     , ("spec-arc-write-probe-gas",     "(cold)",      Evm.Arc.Spec.NativeCoin.writeProbeGasExpr)
-      -- Arc PQ precompile 0x1800…0004 (Evm.Arc.Spec.Pq; arc-node 6e76402).
+      -- Arc PQ precompile 0x1800…0004 (Evm.Arc.Spec.Pq).
     , ("spec-arc-pq-verify-gas",       "(msg-words)", Evm.Arc.Spec.Pq.verifyGas)
     , ("spec-arc-pq-base-gas",         "()",          Evm.Arc.Spec.Pq.verifyBaseGasExpr)
     , ("spec-arc-pq-msg-word-gas",     "()",          Evm.Arc.Spec.Pq.gasPerMsgWordExpr)

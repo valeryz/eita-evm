@@ -46,6 +46,7 @@
    the withdrawals; the ommer headers (they pay the block rewards) as its uncles."
   (let ((blk (decode-block-json (rpc-header (jval json "blockHeader") (cons "transactions" (jval json "transactions"))
                                             (cons "withdrawals" (jval json "withdrawals"))))))
+    (fill-tx-hashes! (blk-txs blk))                         ; a fixture tx has no "hash"
     (let ((txs (remove-if #'tx-sender (blk-txs blk))))     ; the ones without a "sender"
       ;; one stops at a signature that does not recover: the rest one by one; such a tx
       ;; runs as sender 0, and the verifier refuses the block

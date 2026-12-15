@@ -38,9 +38,9 @@
                (setf (eita.state::acct-nonce tb b) (eita.state::acct-nonce saved a)
                      (eita.state::acct-balance tb b) (eita.state::acct-balance saved a))
                (let ((c (eita.state::acct-code-entry saved a))) (when c (setf (eita.state::acct-code tb b) c)))
-               (setf (eita.state::acct-bits tb b)     ; existence mark, wiped; not the per-tx sets
-                     (logior (eita.state::acct-bits tb b)
-                             (logand (eita.state::acct-bits saved a) (logior eita.state::+acct-marked+ eita.state::+acct-wiped+)))))
+               (setf (eita.state::acct-bits tb b)     ; the existence mark only: SAVED's WIPED bit stays SAVED's
+                     (logior (eita.state::acct-bits tb b)  ; (the slot hook reads it there, below its present slots);
+                             (logand (eita.state::acct-bits saved a) eita.state::+acct-marked+))))  ; the overlay's is the simulation's own wipes
              (when fault-acct (funcall fault-acct addr)))))
      (lambda (addr slot)                              ; slot: SAVED's, 0 under a wipe, else the tiers
        (let ((a (eita.state::acct-table-find saved addr)))
@@ -58,10 +58,11 @@
   "Call FN (no arguments) on the state after the newest block, in an overlay that is
    dropped when FN returns: what FN's transactions (`eita:sim-tx`) and writes (`eita:sim-set`)
    change, and what they read, never reaches the world, the observers, the fact log, a layer
-   or a read set. Replay thread only, between blocks (an `:executed` handler); nested calls
-   share the outer overlay. Returns FN's values."
+   or a read set. Replay thread only, between blocks (an `:executed` handler). A nested call
+   is an overlay over the enclosing one: it reads what the enclosing simulation wrote, and
+   what it changes is dropped when it returns, so each simulation's transactions run on the
+   state it was opened on, whatever ran before it. Returns FN's values."
   (cond
-    (*simulating* (funcall fn))
     ((null *current-world*) (error "eita:simulate: no world (the replay thread, between blocks)"))
     (t
      (let* ((w *current-world*) (saved (world-accts w)) (lazy (and eita.state::*fault-account-hook* t)))

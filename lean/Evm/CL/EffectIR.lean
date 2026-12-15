@@ -94,9 +94,6 @@ inductive BExp where
   | childErr (r : String)       -- the child run `r` ended in an exceptional halt
   | childRev (r : String)       -- the child run `r` REVERTed
   | childEF (r : String)        -- the child's output starts with 0xEF (EIP-3541)
-  /-- A chain's veto of a value-bearing frame (Arc's `chain-frame-init`). Outside the
-      Ethereum spec: its meaning is `false` (no chain rule), the theorem is about that. -/
-  | chainVeto (s d : AExp) (w : WExp)
   | kindEq (n : Nat)            -- the callback's `kind` input is `n` (CALL 0, CALLCODE 1, DELEGATECALL 2, STATICCALL 3)
   | pre (a : AExp)              -- the fork's precompile table has an entry at `a` (`Ctx.pre`)
   | touchedHas (a : AExp)       -- `a` is in the tx's touched set
@@ -121,6 +118,7 @@ inductive GExp where
   | var (x : String)            -- a gas-valued input
   | sub (a b : GExp)            -- truncated subtraction
   | childGas (r : String)       -- the gas the child run `r` handed back
+  | vetoGas (r : String)        -- the gas a chain's frame-init veto `r` spent (`chainCallVeto`)
   | childLen (r : String)       -- the length of its output
   | ofWord (w : WExp)           -- a word as a number (a balance, a value)
   | nonce (a : AExp)            -- view read: the account's nonce
@@ -239,9 +237,11 @@ inductive Stmt where
       save point `snap` on failure; otherwise `rest`. Outside the Ethereum spec: its meaning
       is `rest` (no chain precompile). -/
   | chainCall (a : AExp) (g base stip : GExp) (snap : String) (rest : Stmt)
-  /-- A chain's frame-init veto of a value-bearing CALL (Arc's blocklist), probed when
-      `guard`, before the fail-fast: on a veto `veto` runs with `r` the vetoed child (a
-      REVERT with the chain's output). Outside the Ethereum spec: its meaning is `rest`. -/
+  /-- A chain's frame-init hook on a value-bearing CALL or CREATE (Arc's blocklist,
+      `Ctx.frameInit`), probed when `guard`, before the fail-fast: on a veto `veto` runs with
+      `r` the vetoed child (a REVERT with the chain's output). It runs in the CALLER's scope:
+      no `save` may enclose it (`Stmt.hookInFrame`, an obligation of `toDefunChild`), so a
+      rollback of the child cannot undo it (`Evm.CL.FrameHookProof`). No hook: `rest`. -/
   | chainCallVeto (guard : BExp) (s d : AExp) (w : WExp) (r : String) (veto rest : Stmt)
   /-- A chain's log of a value transfer (Arc's EIP-7708 log). No meaning on the state. -/
   | chainLog (s d : AExp) (w : WExp)
@@ -332,6 +332,14 @@ inductive ChildRes where
   | ok (h : HState) (gas : Nat) (out : Evm.Bytes) (reverted : Bool)
   deriving Inhabited
 
+/-- A chain's frame-init hook (Arc: `FrameHook.arcFrameInit` — CallFrom's caller gate, then
+    `NativeCoin.runFrameInitCheck`) on a value-bearing frame from `s` to `d` with value `w`: from the
+    CALLER's state, the caller's state after it (the accounts and slots its reads warmed,
+    anything it wrote) and its verdict — `some (out, k)`: the frame is refused, a REVERT with
+    output `out` that spent `k` of the frame's gas (Arc: 0 for a blocklist or zero-address
+    refusal, 100 for a CallFrom refusal); `none`: it proceeds. Ethereum has none. -/
+abbrev FrameInit := Evm.Address → Evm.Address → Evm.U256 → HState → HState × Option (Evm.Bytes × Nat)
+
 /-- The callback's inputs: the fork, the named addresses, the let-bound values, the gas
     inputs, the saved journal points, the child runs' results, and `child` — what running
     a child frame from a given state with a given gas gives (the native interpreter; the
@@ -360,6 +368,8 @@ structure Ctx where
   pairs : String → List (Evm.Address × Nat) := fun _ => []
   /-- The addresses a system call starts warm with (the chain's rule; `warmSys`). -/
   sysSeed : List Evm.Address := []
+  /-- The chain's frame-init hook (`chainCallVeto`); `none` on Ethereum. -/
+  frameInit : Option FrameInit := none
 
 def TxSet.get (h : HState) : TxSet → List Evm.Address
   | .destroyed => h.destroyed
@@ -463,7 +473,6 @@ def BExp.eval (c : Ctx) (h : HState) : BExp → Bool
   | .childErr r  => (c.res r).isErr
   | .childRev r  => (c.res r).isRev
   | .childEF r   => decide (0 < (c.res r).out.size ∧ (c.res r).out.get! 0 = (0xEF : UInt8))
-  | .chainVeto _ _ _ => false
   | .kindEq n    => decide (c.nat "kind" = n)
   | .pre a       => (c.pre (a.eval c)).isSome
   | .touchedHas a => h.touched.contains (a.eval c)
@@ -484,6 +493,7 @@ def GExp.eval (c : Ctx) (h : HState) : GExp → Nat
   | .var x             => c.nat x
   | .sub a b           => a.eval c h - b.eval c h
   | .childGas r        => (c.res r).gas
+  | .vetoGas r         => (c.res r).gas
   | .childLen r        => (c.res r).out.size
   | .ofWord w          => (w.eval c h).toNat
   | .nonce a           => (h.state.getAccount (a.eval c)).nonce
@@ -493,6 +503,14 @@ def GExp.eval (c : Ctx) (h : HState) : GExp → Nat
       e.eval (fun z => if z = "fork-ord" then c.fork else if z = x then a.eval c h
                        else if z = y then b.eval c h else 0)
   | .len l             => (c.pairs l).length
+
+/-- `chainCallVeto`'s probe: when there is a hook and `g` holds, the hook on (`s`, `d`, `w`)
+    from `h`; otherwise `h` unchanged and no veto. -/
+def Ctx.frameInitRun (c : Ctx) (g : BExp) (s d : AExp) (w : WExp) (h : HState) :
+    HState × Option (Evm.Bytes × Nat) :=
+  match c.frameInit with
+  | some f => if g.eval c h then f (s.eval c) (d.eval c) (w.eval c h) h else (h, none)
+  | none => (h, none)
 
 /-- Add `a` to an insertion-ordered set (the spec's list sets: `touched`,
     `selfDestructSet`, `accessedAddresses` — `SpuriousDragon.Vm.touchAddr`,
@@ -594,7 +612,10 @@ def Stmt.run (c : Ctx) : Stmt → HState → HState
       body.run { c with res := fun y => if y = r then res else c.res y } h
   | .callRow _ _ _ _ _ _ body, h => body.run c h
   | .chainCall _ _ _ _ _ rest, h => rest.run c h
-  | .chainCallVeto _ _ _ _ _ _ rest, h => rest.run c h
+  | .chainCallVeto g s d w r veto rest, h =>
+      match c.frameInitRun g s d w h with
+      | (h', none) => rest.run c h'
+      | (h', some (o, k)) => veto.run { c with res := fun y => if y = r then .ok h' k o true else c.res y } h'
   | .chainLog _ _ _, h => h
   | .wipeStorage a, h => { h with state := h.state.destroyStorage (a.eval c) }
   | .reject n, h => { h with rej := n }
@@ -646,6 +667,22 @@ def Stmt.run (c : Ctx) : Stmt → HState → HState
   | .pay a g, h => { h with state := h.state.addBalance (a.eval c) (Evm.U256.ofNat (g.eval c h)) }
   | .forPairs l body, h => (c.pairs l).foldl (fun h' p => body.run (c.withPair p) h') h
 
+/-- Does a chain's frame-init hook (`chainCallVeto`) occur inside a `save` (`under`: we are
+    inside one)? In a callback the only save point is the child's checkpoint, so `true` means
+    the hook would run in the CHILD's scope, where the child's rollback undoes it — the bug of
+    Arc block 34,446,946. `toDefunChild` demands `false`: that order cannot be emitted. -/
+def Stmt.hookInFrame (under : Bool := false) : Stmt → Bool
+  | .save _ s => s.hookInFrame true
+  | .chainCallVeto _ _ _ _ _ v t => under || v.hookInFrame under || t.hookInFrame under
+  | .seq s t | .ite _ s t | .iteG _ _ s t | .recoverAuth _ s t | .chainTxVeto _ _ _ s t =>
+      s.hookInFrame under || t.hookInFrame under
+  | .letW _ _ s | .letB _ _ s | .warm _ _ _ s | .forEach _ _ s | .warmSlot _ _ _ _ s
+  | .runChild _ _ _ _ _ s | .frameRow _ _ _ _ _ s | .letA _ _ _ _ s | .callPlan _ _ _ _ _ _ s
+  | .runCall _ _ s | .runPre _ _ _ s | .callRow _ _ _ _ _ _ s | .chainCall _ _ _ _ _ s
+  | .letLt _ _ _ s | .forAuths s | .letDeleg _ _ _ _ s | .runTx _ _ s | .runPreTx _ _ _ s
+  | .txRow _ s | .chainTxCall _ _ _ s | .forPairs _ s => s.hookInFrame under
+  | _ => false
+
 /-! ## CL printer
 
 Each primitive is one call into the storage view / journal (src/evm/). `*fork-ord*`
@@ -692,7 +729,6 @@ def BExp.toCL : BExp → String
   | .childErr r  => s!"(eq (child-status {r}) :halt)"
   | .childRev r  => s!"(eq (child-status {r}) :revert)"
   | .childEF r   => s!"(child-output-ef-p {r})"
-  | .chainVeto s d w => s!"(eq :revert (chain-frame-init {s.toCL} {d.toCL} {w.toCL}))"
   | .kindEq n    => s!"(= kind {n})"
   | .pre a       => s!"(precompile-address-p {a.toCL})"
   | .touchedHas a => s!"(touched-p {a.toCL})"
@@ -713,6 +749,7 @@ def GExp.toCL : GExp → String
   | .var x             => x
   | .sub a b           => s!"(max 0 (- {a.toCL} {b.toCL}))"
   | .childGas r        => s!"(child-gas {r})"
+  | .vetoGas r         => s!"(child-gas {r})"
   | .childLen r        => s!"(length (child-output {r}))"
   | .ofWord w          => w.toCL
   | .nonce a           => s!"(nonce-of *current-world* {a.toCL})"
@@ -792,7 +829,7 @@ def Stmt.forms (ind : String) : Stmt → List String
   | .chainCall a g base stip snap rest =>
       [s!"(if (and *chain-precompile-p* (funcall *chain-precompile-p* {a.toCL}))\n{ind}    (multiple-value-bind (%ok %used %o) (chain-precompile-call! {a.toCL} kind self input-ptr input-len {g.toCL} static value {snap} {snap}-facts)\n{ind}      (incf %gas (max 0 (+ {base.toCL} %used (- {stip.toCL}))))\n{ind}      (setf %out (if %ok 1 0) %rd %o))\n{ind}    (progn\n{Stmt.body (ind ++ "      ") rest}))"]
   | .chainCallVeto gd s d w r veto rest =>
-      [s!"(multiple-value-bind (%verdict %vout) (and {gd.toCL} (chain-frame-init {s.toCL} {d.toCL} {w.toCL} :emit-log nil))\n{ind}  (if (eq %verdict :revert)\n{ind}      (let (({r} (list :revert 0 %vout)))\n{ind}        (setf *last-sub-outcome* :revert)\n{Stmt.body (ind ++ "        ") veto})\n{ind}      (progn\n{Stmt.body (ind ++ "        ") rest})))"]
+      [s!"(multiple-value-bind (%verdict %vout %vgas) (and {gd.toCL} (chain-frame-init {s.toCL} {d.toCL} {w.toCL} :emit-log nil))\n{ind}  (if (eq %verdict :revert)\n{ind}      (let (({r} (list :revert (or %vgas 0) %vout)))\n{ind}        (setf *last-sub-outcome* :revert)\n{Stmt.body (ind ++ "        ") veto})\n{ind}      (progn\n{Stmt.body (ind ++ "        ") rest})))"]
   | .chainLog s d w =>
       [s!"(when *chain-value-transfer-log-hook* (funcall *chain-value-transfer-log-hook* {s.toCL} {d.toCL} {w.toCL}))"]
   | .wipeStorage a => [s!"(storage-wipe-journaled! {a.toCL})"]
@@ -841,8 +878,10 @@ def Stmt.toDefun (name : String) (params : List String) (s : Stmt) : String :=
   s!"(defun {name} ({" ".intercalate params})\n  (let ((%gas 0))\n{Stmt.body "    " s}\n    %gas))"
 
 /-- A callback that runs a child frame: binds the child (`%child`) and the return data
-    (`%rd`), returns `(values gas out rd)`. -/
-def Stmt.toDefunChild (name : String) (params : List String) (s : Stmt) : String :=
+    (`%rd`), returns `(values gas out rd)`. A chain hook in it must be in the caller's
+    scope (`hookInFrame`, checked at elaboration). -/
+def Stmt.toDefunChild (name : String) (params : List String) (s : Stmt)
+    (_ : s.hookInFrame = false := by decide) : String :=
   s!"(defun {name} ({" ".intercalate params})\n  (let ((%gas 0) (%out 0) (%rd nil) (%child nil))\n{Stmt.body "    " s}\n    (values %gas %out %rd)))"
 
 /-- The tx's effect: binds the gas the message used (`%gas`), the success flag (`%out`), the

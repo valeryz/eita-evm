@@ -6,10 +6,12 @@
 ;;;; (docs/layered-snapshots.md, snapshot-world.lisp). An ANCHOR freezes the hot set into a
 ;;;; layer (no pause) and queues a root check of the stack at that block: state/root.lisp
 ;;;; reads the base plus the layers in a background process, and a passed check records the
-;;;; stack's composition in anchors.sexp; a resume maps the newest verified one.
+;;;; stack's composition in anchors.sexp; a restart maps the newest layer above the newest
+;;;; verified one (recovery.lisp `restart-point`).
 ;;;;
 ;;;; Env: EITA_CHECKPOINT_EVERY: the
-;;;; anchor interval; layers are frozen at four times that rate (resume and bisect points).
+;;;; anchor interval; layers are frozen at four times that rate, and at least every five
+;;;; minutes (restart and bisect points: a restart resumes from the newest one).
 
 (in-package #:eita.state)
 
@@ -22,7 +24,7 @@
 
 ;;; --- Full-state mode + integrity checkpoints --------------------------------
 ;;; EITA_FROM_GENESIS=1 replays with the FULL state: the world is populated from
-;;; the chain's genesis alloc (arc-node assets/<net>/genesis.json, vendored in
+;;; the chain's genesis alloc (its genesis.json, vendored in
 ;;; the cache dir), the lazy RPC hooks stay nil, and on the checkpoint schedule
 ;;; the state root of the checkpoint's snapshot is compared with the header
 ;;; stateRoot. Each result is appended to <state-dir>/anchors.sexp as
@@ -85,9 +87,18 @@
 (defun anchor-due-p (n)
   (if *checkpoint-every* (or (zerop n) (zerop (mod n *checkpoint-every*))) (checkpoint-p n)))
 
+(defconstant +layer-max-seconds+ 300
+  "The longest the run goes without a layer point: a restart resumes from the newest layer
+   (recovery.lisp `restart-point`), so it re-executes at most this much of the run.")
+(defvar *last-freeze* nil "When the last layer was frozen (internal real time); NIL: not yet.")
+
 (defun layer-due-p (n)
-  "A layer point that is not an anchor: a quarter of the anchor interval."
-  (zerop (mod n (max 1 (floor (anchor-interval n) 4)))))
+  "A layer point that is not an anchor: a quarter of the anchor interval, and at least every
+   +layer-max-seconds+."
+  (let ((now (get-internal-real-time)))
+    (or (zerop (mod n (max 1 (floor (anchor-interval n) 4))))
+        (> (- now (or *last-freeze* (setf *last-freeze* now)))
+           (* +layer-max-seconds+ internal-time-units-per-second)))))
 
 (defparameter *last-good-anchor* nil)
 
@@ -190,7 +201,8 @@
 ;;; EITA_RETAIN_EVERY=K the first verified stack anchor of every K-block bucket is kept
 ;;; outside the GC's view: <state>/retained/<N>/ holds hard links to its components (immutable
 ;;; once published: no bytes copied while the originals live; a base the GC drops stays as
-;;; the retained copy), its anchors.sexp line, and the observer's part (the fact log's shard
+;;; the retained copy; a component on another disk is linked into a retained/<N>/ beside it
+;;; and symlinked from here), its anchors.sexp line, and the observer's part (the fact log's shard
 ;;; files at N). A resume from it: link it into a fresh state dir, EITA_RESUME_FROM=N. Never
 ;;; deleted automatically. Arc's anchor at 28.05M is 9.4 GB (base 8.7 + layers 0.7), shared
 ;;; with every point over the same base.
@@ -207,11 +219,25 @@
         (let ((tmp (sub root (format nil "~D.tmp" n))))
           (when (probe-file tmp) (sb-ext:delete-directory tmp :recursive t))   ; a crash's leftover
           (dolist (c comps)              ; a link per file of each component (a snap-/layer- dir)
-            (let* ((src (eita.state.snapshot:component-path (snapshot-dir) c))
-                   (dst (sub tmp (car (last (pathname-directory src))))))
+            (let* ((src (truename (eita.state.snapshot:component-path (snapshot-dir) c)))
+                   (name (car (last (pathname-directory src))))
+                   ;; a component on another filesystem (e.g. a base symlinked into the state dir
+                   ;; from another disk) cannot be hard-linked here: its links go
+                   ;; into a retained/N/ beside it, on its own disk, and this one points there
+                   (far (/= (sb-posix:stat-dev (sb-posix:stat (namestring src)))
+                            (sb-posix:stat-dev (sb-posix:stat (namestring (ensure-directories-exist root))))))
+                   (dst (if far
+                            (sub (sub (sub (make-pathname :directory (butlast (pathname-directory src)) :defaults src) "retained")
+                                      (princ-to-string n))
+                                 name)
+                            (sub tmp name))))
+              (when (and far (probe-file dst)) (sb-ext:delete-directory dst :recursive t))   ; a crash's leftover
               (ensure-directories-exist dst)
               (dolist (f (directory (merge-pathnames "*.*" src)))
-                (sb-posix:link (namestring f) (namestring (merge-pathnames (file-namestring f) dst))))))
+                (sb-posix:link (namestring f) (namestring (merge-pathnames (file-namestring f) dst))))
+              (when far
+                (ensure-directories-exist tmp)
+                (sb-posix:symlink (string-right-trim "/" (namestring dst)) (string-right-trim "/" (namestring (sub tmp name)))))))
           (with-open-file (a (merge-pathnames "anchors.sexp" tmp) :direction :output :if-exists :supersede)
             (let ((*print-pretty* nil)) (prin1 record a) (terpri a)))
           (eita.evm::observe retain n tmp)
@@ -292,7 +318,7 @@
     (ignore-errors (delete-file p)))
   ;; a snapshot or layer directory never renamed into place, or one moved aside, is one a
   ;; crash interrupted: never a resume point
-  (dolist (p (loop for pat in '(".tmp-snap-*/" ".old-snap-*/" ".tmp-layer-*/" ".old-layer-*/" ".root-*/")
+  (dolist (p (loop for pat in '(".tmp-snap-*/" ".old-snap-*/" ".tmp-layer-*/" ".old-layer-*/" "frontiers/.tmp-frontier-*/" "frontiers/.old-frontier-*/")
                    append (directory (merge-pathnames pat (state-dir)))))
     (format t "~&[anchor] removing interrupted ~A~%" (namestring p))
     (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring p))) :search t)))
@@ -321,26 +347,37 @@
       (values "/usr/bin/ionice" (append (list "-c2" "-n7" "/usr/bin/nice" "-n" "10") argv))
       (values (first argv) (rest argv))))
 
-(defun snapshot-root-proc (dirs out)
+(defun snapshot-root-proc (dirs out frontier)
   "`eita check-root` (state/root.lisp) over DIRS (a base, then layers oldest first), in the
-   background. The checker exits when this process does (--parent), and its output files
-   are fresh inodes: a checker left from a previous life of the replay can write to neither."
+   background, writing the stack's frontier to FRONTIER (published on MATCH only). The checker
+   exits when this process does (--parent), and its output files are fresh inodes: a checker
+   left from a previous life of the replay can write to neither."
   (ignore-errors (delete-file out))
   (ignore-errors (delete-file (concatenate 'string out ".err")))
   (multiple-value-bind (program args)
       (root-check-command (append (list (root-check-executable)
                                         "--dynamic-space-size" (root-check-heap-mb) "--end-runtime-options"
-                                        "check-root" "--parent" (princ-to-string (sb-posix:getpid)))
+                                        "check-root" "--parent" (princ-to-string (sb-posix:getpid))
+                                        "--emit-frontier" frontier)
                                   dirs (list (princ-to-string (root-check-threads)))))
     (sb-ext:run-program program args
                       :search t :output out :if-output-exists :supersede :wait nil
                       ;; stderr beside the verdict: a checker that dies says why (state-N.rootout.err)
                       :error (concatenate 'string (namestring out) ".err") :if-error-exists :supersede)))
 
+(defun frontiers-dir ()
+  "<state>/frontiers/, where every frontier is staged (.tmp-frontier-N/), published
+   (frontier-N/) and pruned. A deployment may make it a symlink to a directory on another
+   disk; it is resolved here, so all of these sit in the one directory the link names and the
+   publishing rename stays within one filesystem."
+  (truename (ensure-directories-exist (merge-pathnames "frontiers/" (snapshot-dir)))))
+
 (defun spawn-root-check! (n expected-hex comps kind)
   (let ((out (namestring (root-out-path n))))
     (setf *pending-root*
-          (list n expected-hex (snapshot-root-proc (composition-dirs comps) out) out comps kind (get-universal-time)))
+          (list n expected-hex (snapshot-root-proc (composition-dirs comps) out
+                                                   (namestring (merge-pathnames (format nil "frontier-~D/" n) (frontiers-dir))))
+                out comps kind (get-universal-time)))
     (format t "~&[anchor] block ~D: root check of ~A running in the background~%" n
             (eita.state.snapshot:composition-string comps))
     (force-output)))
@@ -388,14 +425,19 @@
    the layer is: the writer waits for them) and the hot set is frozen as the layer at N;
    with ANCHOR its root check is queued. The replay waits for neither."
   (let ((t0 (get-internal-real-time)) (hot (acct-table-faulted (world-accts world))))
+    (setf *last-freeze* t0)
     (freeze! world n expected-hex (stream-checkpoint! n))
     (let ((ms (/ (* 1000.0 (- (get-internal-real-time) t0)) internal-time-units-per-second)))
       (incf (getf *snap-stats* :freeze-ms 0) ms)
       (when (or anchor (not *tip-freeze*))
         (format t "~&[layers] block ~D frozen~:[~; (anchor)~] in ~,1F ms (~D accounts hot)~%" n anchor ms hot)
         (force-output))))
-  (when anchor
-    (setf *anchor-queue* (append *anchor-queue* (list (list n expected-hex))))))
+  (when anchor (queue-root-check! n expected-hex)))
+
+(defun queue-root-check! (n expected-hex)
+  "Block N, a layer boundary of the stack, gets its root check like an anchor's (in the
+   background, after the ones queued before it): a restart from a layer no check has read yet."
+  (setf *anchor-queue* (append *anchor-queue* (list (list n expected-hex)))))
 
 (defun root-check! (n expected-hex comps)
   "Synchronous root check of the composition COMPS at block N: the genesis anchor and an

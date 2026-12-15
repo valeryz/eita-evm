@@ -270,6 +270,7 @@
                              out))
                      (let ((r (eita:sim-tx :from from :to to :value 12345 :gas 21000)))
                        (push (list :eth (getf r :status) (getf r :gas-used) (eita:sim-read :balance to)) out))
+                     ;; ERC-20 transfer(to, 1): selector 0xa9059cbb = keccak256("transfer(address,uint256)")[0:4], then the two 32-byte arguments
                      (let* ((data (eita.core:hex->bytes (format nil "0xa9059cbb~64,'0x~64,'0x" to 1)))
                             (r (eita:sim-tx :from holder :to usdc :data data :gas 200000)))
                        (push (list :token (getf r :status) (length (getf r :logs))
@@ -277,6 +278,23 @@
                              out))
                      (eita:sim-set :storage usdc 7 #x1234)
                      (push (list :set (eita:sim-read :storage usdc 7)) out)))
+                  ;; a nested simulation is its own overlay: the same token transfer (to an
+                  ;; address with no balance: a 0 -> nonzero SSTORE, then nonzero -> nonzero
+                  ;; if the first one's write were kept) costs the same at top level, nested,
+                  ;; and nested twice in a row; the inner one reads the outer's override and
+                  ;; its own writes are gone when it returns
+                  ;; ERC-20 transfer(to, 1): selector 0xa9059cbb = keccak256("transfer(address,uint256)")[0:4], then the two 32-byte arguments
+                  (let* ((data (eita.core:hex->bytes (format nil "0xa9059cbb~64,'0x~64,'0x" to 1)))
+                         (xfer (lambda () (getf (eita:simulate (lambda () (eita:sim-tx :from holder :to usdc :data data :gas 200000))) :gas-used)))
+                         (top (funcall xfer)))
+                    (push (list* :nested top
+                                 (eita:simulate
+                                  (lambda ()
+                                    (eita:sim-set :balance to 777)
+                                    (list (funcall xfer) (funcall xfer)
+                                          (eita:simulate (lambda () (eita:sim-tx :from from :to to :value 5 :gas 21000) (eita:sim-read :balance to)))
+                                          (eita:sim-read :balance to)))))
+                          out))
                   (push (list :after (eita.state:balance-of w to) (= pre (eita.state:balance-of w holder))
                               (= pre7 (eita.state:world-storage-get w usdc 7)))
                         out))))
@@ -289,7 +307,50 @@
                (check (equal (assoc :set out) (list :set #x1234)) "storage override ~S" (assoc :set out))
                (check (equal (assoc :read out) '(:read 1 32 t)) "balanceOf ~S" (assoc :read out))
                (check (equal (assoc :after out) (list :after 0 t t)) "the world changed: ~S" (assoc :after out))
+               (let ((n (assoc :nested out)))
+                 (check (and n (equal (subseq n 1) (list (second n) (second n) (second n) 782 777))) "nested simulations ~S" n))
                (format t "  :executed + simulate: ~S; runner output identical~%" out))
+             (clear))
+           ;; a contract created since the world's last freeze, in a world with a colder tier (a
+           ;; snapshot's; here 7 in every slot, 0 under a wipe): its creation set the account's
+           ;; WIPED bit, its constructor wrote slot 0. A simulation reads that slot (and a view
+           ;; returns it) as the world holds it, an unwritten slot of it as 0, another account's
+           ;; slot from the colder tier, a slot under a wipe of its own as 0; the world unchanged
+           (let* ((off (run (list mainnet))) (c #xc0de000000000000000000000000000000000001)
+                  (v #xc26c19ae2809a2593084fcf145951abe942852a6) (got nil))
+             (eita:subscribe
+              "sim-wiped" :executed
+              (lambda (blk)
+                (declare (ignore blk))
+                (let* ((w (eita.state:make-world)) (eita:*current-world* w)
+                       (eita.state:*fault-account-hook* (lambda (addr) (declare (ignore addr)) nil))
+                       (eita.state:*fault-slot-hook*
+                         (lambda (addr slot)
+                           (eita.state:with-acct (tb b) w addr
+                             (eita.state::acct-slot-put! tb b slot (if (eita.state:acct-flag-p tb b eita.state::+acct-wiped+) 0 7)))))
+                       (eita.state::*storage-wipe-hook*
+                         (lambda (addr) (eita.state:with-acct (tb b) w addr (eita.state:acct-set-flag! tb b eita.state::+acct-wiped+))))
+                       (eita.state::*keep-zero-slots* t))
+                  (eita.state:fault-account! c)          ; the creation, then the constructor's SSTORE
+                  (setf (eita.state:code-of w c) (eita.core:hex->bytes "0x60005460005260206000f3"))  ; returns slot 0
+                  (eita.state:cold-storage-wipe! w c)
+                  (eita.state:fault-slot! c 0)
+                  (eita.state:world-storage-set w c 0 v)
+                  (setf got (list (eita:simulate
+                                   (lambda ()
+                                     (list (eita:sim-read :storage c 0)
+                                           (let ((r (eita:sim-tx :from #xe17a000000000000000000000000000000000002 :to c :gas 100000)))
+                                             (and (eql 1 (getf r :status)) (reduce (lambda (a x) (+ (* a 256) x)) (getf r :output))))
+                                           (eita:sim-read :storage c 5)
+                                           (eita:sim-read :storage #xe17a000000000000000000000000000000000003 5))))
+                                  (eita:simulate
+                                   (lambda () (eita.state:fault-account! c) (eita.state::world-storage-wipe! w c) (eita:sim-read :storage c 0)))
+                                  (eita.state:world-storage-get w c 0))))))
+             (let ((on (run (list mainnet))))
+               (check (string= off on) "the runner's output differs with the wiped-account simulation")
+               (check (null (sub-error "sim-wiped")) "the wiped-account simulation failed: ~A" (sub-error "sim-wiped"))
+               (check (equal got (list (list v v 0 7) 0 v)) "a created account in a simulation: ~S" got)
+               (format t "  simulate over a created account: slot, view, unwritten, other, wiped, world: ~S~%" got))
              (clear))))
     (clear)
     (ignore-errors (delete-file mainnet))

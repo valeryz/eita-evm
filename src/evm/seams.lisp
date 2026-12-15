@@ -20,8 +20,8 @@
 (defvar *chain-value-transfer-hook* nil
   "When set: (lambda (from to value &optional (emit-log t))) — a chain's frame-init
    check for a value-bearing frame (Arc: zero-address / blocklist / destructed-target
-   reverts plus unmetered blocklist-slot warming, evm.rs check_blocklist_and_create_log).
-   Returns NIL to proceed or (values :revert output). Call it ONLY through
+   reverts plus unmetered blocklist-slot warming, Evm.CL.FrameHook.arcFrameInit).
+   Returns NIL to proceed or (values :revert output gas-spent). Call it ONLY through
    `chain-frame-init`.")
 
 (defun chain-frame-init (from to value &key (emit-log t))
@@ -29,8 +29,9 @@
    top-level tx (apply-tx), CALL (cb-call) and CREATE (cb-create) all come through
    here, so a chain rule cannot be honoured at some frame kinds and missed at others
    (e.g. dropped at the tx level). Returns
-   NIL (proceed) or (values :revert output); on :revert the CALLER must revert the
-   frame before any value moves or code runs, with no gas spent inside it. No hook
+   NIL (proceed) or (values :revert output gas-spent); on :revert the CALLER must revert the
+   frame before any value moves or code runs, charging GAS-SPENT of the frame's gas (Arc: 0
+   for its blocklist check, 100 for a CallFrom refusal; EffectIR `vetoGas`). No hook
    (plain Ethereum) or zero value: NIL."
   (when (and *chain-value-transfer-hook* (plusp value))
     (funcall *chain-value-transfer-hook* from to value emit-log)))
