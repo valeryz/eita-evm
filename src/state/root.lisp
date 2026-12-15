@@ -202,12 +202,11 @@
     (loop for k from 1 to d do (setf (aref lv k) (octets (* 32 (expt 16 k)))))
     lv))
 
-(defun read-levels (sap off d)
-  "The levels stored at SAP+OFF, bottom (D) first, as `frontier-finish` writes them."
-  (let ((lv (make-levels d)))
-    (loop for k from d downto 1
-          do (copy-sap sap off (length (aref lv k)) (aref lv k)) (incf off (length (aref lv k))))
-    lv))
+(defun read-levels (sap off d &optional (lv (make-levels d)))
+  "The levels stored at SAP+OFF, bottom (D) first, as `frontier-finish` writes them, into LV."
+  (loop for k from d downto 1
+        do (copy-sap sap off (length (aref lv k)) (aref lv k)) (incf off (length (aref lv k))))
+  lv)
 
 (defun entry-p (level i)
   (let ((o (* 32 i))) (find-if-not #'zerop level :start o :end (+ o 32))))
@@ -267,13 +266,24 @@
       (bk-flush bk) (st-reset (bk-st bk) (bk-d bk)) (setf (bk-cur bk) p))
     (st-push (bk-st bk) key off value)))
 
+(defvar *big-levels* nil
+  "The one storage trie's levels at depth 6 (0.57 GB), reused under `*big-level*`.")
+
+(defun storage-levels (d)
+  "Levels for a storage trie at depth D, zeroed: at 6 the shared ones (the caller holds
+   `*big-level*`), so the heap holds at most one besides the account trie's."
+  (if (< d 6) (make-levels d)
+      (let ((lv (or *big-levels* (setf *big-levels* (make-levels d)))))
+        (loop for k from 1 to d do (fill (aref lv k) 0))
+        lv)))
+
 (defun whole-root (d st feed)
   "(values root levels) of the trie whose leaves (FEED push) pushes, push = (lambda (key off
    value)), with every bucket at depth D dirty; at D = 0, or when a branch above the frontier
    has one child, the stack build ST (base 0) of the whole (Lean `rootN`), LEVELS NIL. ROOT
    NIL: no keys. FEED is called again for the fallback."
   (if (plusp d)
-      (let* ((lv (make-levels d)) (bk (make-bucketer d (aref lv d))))
+      (let* ((lv (storage-levels d)) (bk (make-bucketer d (aref lv d))))
         (funcall feed (lambda (k o v) (bk-push bk k o v)))
         (bk-flush bk)
         (let ((r (levels-root lv d :all)))
@@ -613,7 +623,7 @@
            (when (gx-fp gx) (fpart-merge (gx-fp gx) sd hkey :drop :copy))
            (seed-root sd hkey))
           (t (multiple-value-bind (d n off) (and (not wiped) (seed-region sd hkey))
-               (or (and d (with-levels-of (d) (step-region gx hkey d n (read-levels (seed-sap sd "storage.frt") off d) tops)))
+               (or (and d (with-levels-of (d) (step-region gx hkey d n (read-levels (seed-sap sd "storage.frt") off d (storage-levels d)) tops)))
                    (whole-contract gx hkey)))))))
 
 (defun account-leaf (gx push sap off)
