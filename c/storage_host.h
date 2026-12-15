@@ -11,8 +11,7 @@
  *   - fault: a key absent from the native table of a lazy world (flags bit 3: a fault hook is
  *     installed) is loaded through the world's fault hook, then read again (absent = zero);
  *   - hook: after the effect, one call per access when the read stream is on (bit 4: the
- *     storage view), for a watched account (the watch filter), and for an SSTORE that changed
- *     its slot while the incremental root checker tracks dirty slots (bit 5).
+ *     storage view) and for a watched account (the watch filter).
  * Bit 2: an observer is installed (the first-touch log). One writer: the replay thread. Lisp
  * sets ws / ts / fork / flags at every frame entry (storage-host-sync!) by plain stores into
  * eita_sh_g; the three Lisp callbacks once (calls.lisp alloc-callbacks).
@@ -30,7 +29,6 @@
 #define EITA_SH_OBSERVE 4      /* flags: an observer: enter first touches in the log */
 #define EITA_SH_LAZY 8         /* a fault hook is installed: absent keys are faulted */
 #define EITA_SH_VIEW 16        /* the read stream: hook every access; the revert is Lisp's */
-#define EITA_SH_DIRTY 32       /* the root checker's dirty set: hook every changing SSTORE */
 
 typedef uint64_t (*eita_sh_learn_fn)(const u256_t *addr);                  /* -> the id */
 typedef void (*eita_sh_fault_fn)(const u256_t *addr, const u256_t *key);

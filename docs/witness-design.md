@@ -846,9 +846,8 @@ Eita adds three things:
 
 What it needs in order to produce proofs:
 
-- **Nodes at a root.** Eita keeps no persistent trie: the incremental validator (`mpt-live.lisp`)
-  is not armed (`EITA_MPT_CHECK` is refused), and roots are checked per anchor by the stack build (`src/state/root.lisp`, `Trie/Stack.lean`),
-  which hashes nodes and discards them.
+- **Nodes at a root.** Eita keeps no persistent trie: roots are checked per anchor by the stack build
+  (`src/state/root.lisp`, `Trie/Stack.lean`) over the dirty buckets of a frontier, which hashes nodes and discards them.
 - **Minimal path: witnesses at anchors.** Give the stack build a *proof-extraction* mode: for
   a sorted set of target keys, emit every node whose key range contains a target, at the moment it
   closes. One streaming pass over the anchor's snapshot then serves every request batched for that

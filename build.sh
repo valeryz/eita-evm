@@ -61,7 +61,7 @@ else
   echo "[1-3/6] Leanless: using the committed c/handlers.S, c/handlers-x86-elf.S, src/generated/host.lisp"
 fi
 
-echo "[4/6] build libeita, libkeccak_batch, libeita_pq, the Engine API edge ($(uname -s)/$(uname -m))"
+echo "[4/6] build libeita, libeita_pq, the Engine API edge ($(uname -s)/$(uname -m))"
 make -C c clean >/dev/null && make -C c all >/dev/null
 ls -1 c/lib*."$LIBEXT"
 ( cd rust/engine-api && cargo build --release --quiet )
@@ -84,7 +84,7 @@ rm -f /tmp/eita-build-$$.log
 [ -x bin/eita ] || { echo "ERROR: bin/eita was not built" >&2; exit 1; }
 ## The native artifacts beside the executable: bin/ moves as a whole (src/native/libraries.lisp
 ## looks next to the executable first).
-for f in c/libeita."$LIBEXT" c/libkeccak_batch."$LIBEXT" c/libeita_pq."$LIBEXT" c/libeita_base."$LIBEXT" \
+for f in c/libeita."$LIBEXT" c/libeita_pq."$LIBEXT" c/libeita_base."$LIBEXT" \
          rust/engine-api/target/release/eita-engine-api; do
   [ -f "$f" ] && cp -p "$f" bin/
 done

@@ -37,7 +37,7 @@ SSTORE gas (`orig_record`, `orig_get`), the refund counter, EIP-1153 transient s
 
 | File | What | Built on |
 |---|---|---|
-| `keccak.c`, `keccak_sha3.c`, `keccak_batch.c` (404) | Keccak-256 (opcode, addresses, tries), batched for the trie | own implementation |
+| `keccak.c`, `keccak_sha3.c` (384) | Keccak-256 (opcode, addresses, tries) | own implementation |
 | `sha256.c` (98), `ripemd160.c` (171) | precompiles 0x02, 0x03 | own implementations |
 | `ecrecover.c` (87) | precompile 0x01 and sender recovery | libsecp256k1 |
 | `modexp.c` (134) | precompile 0x05 (its gas is computed in Lean) | GMP `mpz_powm` for moduli ≤ 64 bytes, OpenSSL `BN_mod_exp` above; the two are cross-checked by `c/test_modexp.c` |
@@ -237,8 +237,7 @@ it fails on any construct outside its subset rather than skipping it) and the pr
 opcodes' one execution path. Each binds the frame account and key (the account's id from a 64-entry
 cache keyed by the slot tables' serial, a freed table's address may be reused; an address not in it is
 learned once from Lisp, `cb-storage-learn`), runs the emitted effect, then calls the Lisp hook
-(`cb-storage-hook`) when the read stream is on, the account is watched, or (SSTORE) the slot changed while the
-incremental root checker tracks dirty slots. Its primitives: `eita_sh_fault` (`eita_ws_get`; a key absent from a
+(`cb-storage-hook`) when the read stream is on or the account is watched. Its primitives: `eita_sh_fault` (`eita_ws_get`; a key absent from a
 lazy world is loaded through `cb-storage-fault`, the world's fault hook, and read again; absent = zero; the
 observers' first touch), `eita_sh_sload` (`limb_copy`, and the value kept as the current one),
 `eita_sh_access_slot` / `eita_sh_orig_record` (the native TxState, unchanged). **Checked by** the fixtures

@@ -52,11 +52,9 @@
       (fault-account! addr)
       (let ((bal (balance-of world addr)))
         (incf moved bal)
-        (setf (balance-of world addr) 0)
-        (when *mpt-tracking* (mpt-touch! addr))))
+        (setf (balance-of world addr) 0)))
     (fault-account! +dao-recovery+)
     (incf (balance-of world +dao-recovery+) moved)
-    (when *mpt-tracking* (mpt-touch! +dao-recovery+))
     (format t "~&DAO fork: moved ~D wei to the recovery contract~%" moved)))
 
 (defun ensure-recent-headers! (n blk)

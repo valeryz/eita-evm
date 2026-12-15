@@ -56,7 +56,6 @@
     ("staticcall" "staticcall.lisp")
     ("modexp-gas" "modexp-gas.lisp")
     ("mpt-genesis" "mpt-genesis.lisp")
-    ("mpt-incremental" "mpt-incremental.lisp")
     ("snapshot-root" "snapshot-root.lisp")
     ("layers" "layers.lisp")
     ("frontier" "frontier.lisp")

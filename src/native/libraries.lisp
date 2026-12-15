@@ -1,7 +1,7 @@
 ;;;; native/libraries.lisp — where the native artifacts are, and opening them: the one place.
 ;;;;
 ;;;; The engine needs libeita (the Lean-emitted handlers, the precompiles, keccak),
-;;;; libkeccak_batch (the trie's batched keccak), libz (block files), libeita_pq (Arc's PQ
+;;;; libz (block files), libeita_pq (Arc's PQ
 ;;;; precompile, opened on first use). A library is found, in order:
 ;;;;   EITA_LIB (libeita only: a full path, so a side-built libeita can be tried without
 ;;;;   overwriting the one a live replay holds mapped — overwriting it SIGBUSes that process)
@@ -64,9 +64,6 @@
         (and error (error "~A not found (searched: ~{~A~^, ~}); build it (./build.sh) or set EITA_LIB_DIR"
                           file cands)))))
 
-(defun open-native (stem)
-  (load-foreign-library (native-path stem)))
-
 (defun open-libeita ()
   (load-foreign-library (or (nonempty-env "EITA_LIB") (native-path "libeita"))))
 
@@ -77,5 +74,4 @@
 ;; zlib's gz* API (block files: input/decode.lisp) — a system library, found by name.
 (at-startup native-libraries
   (open-libeita)
-  (open-native "libkeccak_batch")
   (use-foreign-library libz))
