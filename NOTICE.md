@@ -9,7 +9,7 @@ from, or tests against the following works. Their licenses apply to those parts.
 |---|---|---|
 | `vendor/blst` (git submodule, pinned commit) | [supranational/blst](https://github.com/supranational/blst) — BLS12-381 (EIP-2537, EIP-4844 point evaluation) | Apache-2.0 |
 | `lean/c/ripemd160.c` | RIPEMD-160 after the public-domain reference implementation (Bosselaers, Dobbertin; COSIC) | public domain (reference); this file MIT |
-| `lean/c/keccak.c`, `keccak_sha3.c`, `keccak_batch.c` | Keccak-f[1600] (Ethereum's pre-FIPS-202 padding); first written after the structure of [tiny_sha3](https://github.com/mjosaarinen/tiny_sha3) (Saarinen, MIT), since rewritten | MIT |
+| `lean/c/keccak.c`, `keccak_sha3.c` | Keccak-f[1600] (Ethereum's pre-FIPS-202 padding); first written after the structure of [tiny_sha3](https://github.com/mjosaarinen/tiny_sha3) (Saarinen, MIT), since rewritten | MIT |
 | `lean/c/sha256.c`, `blake2f.c` | FIPS 180-4 SHA-256 and the BLAKE2b F function (RFC 7693, EIP-152), written for this project | MIT |
 | `lean/c/point_evaluation.c` | embeds one point of the Ethereum KZG ceremony's trusted setup (`[s]G2`), as given in EELS `crypto/kzg.py` and c-kzg-4844 `trusted_setup.txt` | CC0 (EELS) / Apache-2.0 (c-kzg-4844) |
 | `chains/ethereum/genesis.json` | Ethereum mainnet genesis allocation (public chain data) | — |

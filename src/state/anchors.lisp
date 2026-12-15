@@ -104,6 +104,12 @@
 
 (defun anchors-path () (merge-pathnames "anchors.sexp" (state-dir)))
 
+(defvar *frontier-seed* :unknown
+  "The newest published frontier, (block . composition): the stack it was published for (NIL:
+   none; looked up once per run, `known-frontier`). Root checks start from it
+   (`root-check-seed`), the GC keeps its components (`live-components`), and minor compaction
+   never composes across its block.")
+
 (defparameter *pending-root* nil
   "At most one root check in flight: (block expected-hex process out-path composition
    kind start-time) — KIND :stack (an anchor: the stack up to BLOCK) or :base (a compacted base
@@ -299,17 +305,13 @@
           (unless ok ; @veil root-check-finish!/mismatch
             (error "state-root MISMATCH at block ~D~:[~; in a COMPACTED BASE (the stack checked fine: a compaction bug)~] (last good anchor ~A): densify+bisect the range ~A..~D"
                    n (eq kind :base) *last-good-anchor* *last-good-anchor* n))
+          (when (probe-file (merge-pathnames (format nil "frontier-~D/" n) (frontiers-dir)))
+            (setf *frontier-seed* (cons n comps)))
           (if (eq kind :base) ; @veil root-check-finish!/swap
               (compaction-swap! n)
               (setf *last-good-anchor* n))
           (prune-dumps!)
           t)))))
-
-(defparameter *mpt-armed* nil
-  "Incremental state-root validation (src/state/mpt-live.lisp): the account trie
-   maintained per block on a worker thread. Never T — chains/driver.lisp refuses to arm
-   it until it reads snapshots (seeding and the anchor verdict); the
-   per-block hook sites stay wired on this flag.")
 
 (defun drop-stale-rootouts! ()
   "A pending root check cannot survive a restart, so its marker is noise on startup —
@@ -347,9 +349,10 @@
       (values "/usr/bin/ionice" (append (list "-c2" "-n7" "/usr/bin/nice" "-n" "10") argv))
       (values (first argv) (rest argv))))
 
-(defun snapshot-root-proc (dirs out frontier)
+(defun snapshot-root-proc (dirs out frontier seed)
   "`eita check-root` (state/root.lisp) over DIRS (a base, then layers oldest first), in the
-   background, writing the stack's frontier to FRONTIER (published on MATCH only). The checker
+   background, from SEED ((dir composition), `root-check-seed`; NIL: the full pass), writing
+   the stack's frontier to FRONTIER (NIL: none; published on MATCH only). The checker
    exits when this process does (--parent), and its output files are fresh inodes: a checker
    left from a previous life of the replay can write to neither."
   (ignore-errors (delete-file out))
@@ -357,8 +360,9 @@
   (multiple-value-bind (program args)
       (root-check-command (append (list (root-check-executable)
                                         "--dynamic-space-size" (root-check-heap-mb) "--end-runtime-options"
-                                        "check-root" "--parent" (princ-to-string (sb-posix:getpid))
-                                        "--emit-frontier" frontier)
+                                        "check-root" "--parent" (princ-to-string (sb-posix:getpid)))
+                                  (and frontier (list "--emit-frontier" frontier))
+                                  (and seed (cons "--from" seed))
                                   dirs (list (princ-to-string (root-check-threads)))))
     (sb-ext:run-program program args
                       :search t :output out :if-output-exists :supersede :wait nil
@@ -372,14 +376,37 @@
    publishing rename stays within one filesystem."
   (truename (ensure-directories-exist (merge-pathnames "frontiers/" (snapshot-dir)))))
 
+(defun find-frontier-seed (n base)
+  "The newest published frontier-A/, A <= N, whose anchor's passed composition is on disk (and
+   over BASE, unless NIL): (values (A . composition) dir), remembered as *frontier-seed*."
+  (let ((found (loop for p in (directory (merge-pathnames "frontier-*/" (frontiers-dir)))
+                     for a = (parse-integer (subseq (car (last (pathname-directory p))) 9) :junk-allowed t)
+                     when (and a (<= a n)) collect (cons a p))))
+    (loop for (a . path) in (sort found #'> :key #'car)
+          do (dolist (c (anchor-compositions a))
+               (when (and (or (null base) (equal (first c) base))
+                          (every (lambda (x) (probe-file (eita.state.snapshot:component-path (snapshot-dir) x))) c))
+                 (return-from find-frontier-seed (values (setf *frontier-seed* (cons a c)) path)))))))
+
+(defun known-frontier ()
+  (when (eq *frontier-seed* :unknown) (setf *frontier-seed* nil) (find-frontier-seed most-positive-fixnum nil))
+  *frontier-seed*)
+
+(defun root-check-seed (n comps)
+  "What the root check of COMPS (block N) starts from, (dir composition): the newest frontier
+   over COMPS's base (`find-frontier-seed`); NIL: the full pass."
+  (multiple-value-bind (seed path) (find-frontier-seed n (first comps))
+    (and seed (list (namestring path) (eita.state.snapshot:composition-string (cdr seed))))))
+
 (defun spawn-root-check! (n expected-hex comps kind)
-  (let ((out (namestring (root-out-path n))))
+  (let* ((out (namestring (root-out-path n))) (seed (root-check-seed n comps))
+         (frontier (merge-pathnames (format nil "frontier-~D/" n) (frontiers-dir))))
     (setf *pending-root*
           (list n expected-hex (snapshot-root-proc (composition-dirs comps) out
-                                                   (namestring (merge-pathnames (format nil "frontier-~D/" n) (frontiers-dir))))
+                                                   (and (not (probe-file frontier)) (namestring frontier)) seed)
                 out comps kind (get-universal-time)))
-    (format t "~&[anchor] block ~D: root check of ~A running in the background~%" n
-            (eita.state.snapshot:composition-string comps))
+    (format t "~&[anchor] block ~D: root check of ~A running in the background~@[, from ~A~]~%" n
+            (eita.state.snapshot:composition-string comps) (first seed))
     (force-output)))
 
 (defun root-check-poll! (n)

@@ -14,7 +14,7 @@
     (unless (find-package name) (make-package name :use (quote ())))))
 
 (defpackage #:eita.native
-  (:documentation "The native artifacts: where libeita / libkeccak_batch / libeita_pq / libz are found and
+  (:documentation "The native artifacts: where libeita / libeita_pq / libz are found and
    opened (one place), their FFI bindings, the startup registry a saved image re-runs, the
    engine's code version.")
   (:use #:cl #:cffi)
@@ -32,7 +32,7 @@
            #:*image-p* #:at-startup #:code-version #:code-version-manifest #:defstartup
            #:dir-of #:eita-file #:eita-home #:eita-keccak256 #:eita-lib-ext #:eita-run
            #:executable-dir #:forget-shared-objects! #:freeze-lisp-manifest!
-           #:home-relative #:native-path #:nonempty-env #:open-native #:run-startup!
+           #:home-relative #:native-path #:nonempty-env #:run-startup!
            #:source-file))
 
 (defpackage #:eita.core
@@ -55,7 +55,7 @@
            #:*chain-value-transfer-log-hook* #:*code-hash-memo* #:*cur-block* #:*cur-tx*
            #:*current-address* #:*current-block-number* #:*current-world* #:*el-fork-ord*
            #:*fork-ord* #:*last-sub-outcome* #:*last-tx-logs* #:*last-tx-output*
-           #:*last-verdict* #:*mpt-tracking* #:*network-fork-ords* #:*p256verify*
+           #:*last-verdict* #:*network-fork-ords* #:*p256verify*
            #:*prague-delegation* #:*receipt-cumulative-gas* #:*system-seed* #:*trace-frames*
            #:*trace-step* #:*trace-tx* #:*tx-origin* #:+acct-destroyed+ #:+acct-touched+
            #:+fork-ord-prague+ #:access-addr! #:access-slot! #:account-dead-p #:apply-tx
@@ -64,7 +64,7 @@
            #:destroyed-p #:ecrecover-address #:recover-authority-ahead! #:effective-gas-price #:el-fork
            #:calldata-byte-counts #:engine-code-version #:forget-tx-sets! #:fw-access! #:fw-drain #:fw-push #:intrinsic-gas
            #:invalid! #:invalid-kind #:journal-balance! #:journal-push! #:jval #:load-observer!
-           #:make-observer #:make-pipe #:make-tx #:make-verdict #:mpt-touch! #:mpt-touch-all!
+           #:make-observer #:make-pipe #:make-tx #:make-verdict
            #:observe #:observe-acct-touch! #:observe-log! #:observe-slot-touch!
            #:observe-transfer! #:observe-tx-begin! #:observe-tx-end! #:octets #:orig-get!
            #:orig-record! #:pipe-count #:pipe-put #:pipe-take #:precompile-seed-addrs
@@ -102,7 +102,7 @@
   (:use #:cl #:cffi #:eita.native #:eita.core #:eita.evm #:eita.input #:eita.chain)
   (:export
            #:*anchor-queue* #:*fault-account-hook*
-           #:*fault-slot-hook* #:*mpt-armed* #:*observe-capture* #:*observer* #:*pending-root*
+           #:*fault-slot-hook* #:*observe-capture* #:*observer* #:*pending-root*
            #:*tip-freeze* #:*view-log* #:+acct-marked+ #:account-delete! #:account-mark!
            #:*chain-head* #:at-tip-p
            #:account-marked-p #:account-uncreate! #:account-unmark! #:acct-addr #:acct-balance
@@ -112,7 +112,7 @@
            #:bytes->hex-string #:code-clear! #:code-of #:cold-storage-wipe! #:copy-world*
            #:drop-stale-rootouts! #:fault-account! #:fault-slot! #:finish-anchors!
            #:genesis-base! #:hot-over-budget-p #:layer-due-p #:load-genesis-alloc #:make-world
-           #:map-accts #:mpt-post-block-hook #:mpt-stop-worker #:nonce-clear! #:nonce-of
+           #:map-accts #:nonce-clear! #:nonce-of
            #:populate-world #:prune-dumps! #:queue-root-check! #:resume-stack! #:rollback-to! #:root-check! #:root-strip-0x
            #:root-check-poll! #:snapshot-dir
            #:stack-composition #:stop-background! #:storage-of #:u256 #:with-acct #:world
@@ -146,19 +146,19 @@
   (:documentation "The Merkle-Patricia trie, mirrored from lean/Evm/Trie (receipts root, state-root oracles).")
   (:use #:cl #:cffi)
   (:export
-           #:%keccak #:%keccak-batch-c #:*keccak* #:account-leaf-value #:account-state-root
+           #:%keccak #:*keccak* #:account-leaf-value #:account-state-root
            #:bytes->hex #:empty-code-hash #:empty-root-bytes #:hex-prefix #:int->be-bytes-fixed
-           #:keccak256-bytes #:make-mtrie #:make-nibbles #:mtrie-delete #:mtrie-insert
-           #:mtrie-member #:mtrie-root #:mtrie-top #:node-ref #:rlp-bytes #:rlp-encode
+           #:keccak256-bytes #:make-nibbles #:node-ref #:rlp-bytes #:rlp-encode
            #:rlp-list #:rlp-list* #:rlp-uint #:storage-root #:trie-root))
 
 (defpackage #:eita.state.root
   (:documentation "The streaming state root of a snapshot stack (the anchors' root check; `eita check-root`), and
    the root-gated import of another client's state (`eita import-reth`).")
   (:use #:cl #:cffi)
+  (:local-nicknames (#:ss #:eita.state.snapshot))
   (:export
-           #:assemble #:dense-above-p #:frontier-read #:frontier-subref #:import-main #:import-reth #:main
-           #:make-stack-trie #:snapshot-root
+           #:bk-flush #:bk-push #:frontier-read #:import-main #:import-reth #:levels-root #:main
+           #:make-bucketer #:make-levels #:make-stack-trie #:snapshot-root
            #:st-finish #:st-push #:st-reset #:st-root-bytes))
 
 (defpackage #:eita.input

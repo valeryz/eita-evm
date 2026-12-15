@@ -157,6 +157,46 @@ theorem applyAll_untouched_slot (ds : List (Delta A S F)) (s : State A S F) (a :
     simp only [applyAll, apply, h1, h2, Bool.false_eq_true, ite_false]
     exact ih fun d' hd => h d' (List.mem_cons_of_mem _ hd)
 
+/-- The stack read at an account depends only on the layers that mention it. -/
+theorem applyAll_filter_acct (ds : List (Delta A S F)) (s : State A S F) (a : A) :
+    (applyAll (ds.filter fun d => (d.acct a).isSome) s).acct a = (applyAll ds s).acct a := by
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    cases h : d.acct a with
+    | none => simp [h, applyAll, apply, ih]
+    | some x => simp [h, applyAll, apply]
+
+/-- The stack read at a slot depends only on the layers that set it or wipe its account. -/
+theorem applyAll_filter_slot (ds : List (Delta A S F)) (s : State A S F) (a : A) (k : S) :
+    (applyAll (ds.filter fun d => (d.slot a k).isSome || d.wiped a) s).slot a k =
+      (applyAll ds s).slot a k := by
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    cases h : d.slot a k with
+    | some v => simp [h, applyAll, apply]
+    | none =>
+      cases hw : d.wiped a
+      · simp [h, hw, applyAll, apply, ih]
+      · simp [h, hw, applyAll, apply]
+
+/-- **The incremental check's dirty set** (`eita check-root --from`). Two stacks over one base
+    (the anchor's composition and the checked one) read the same at an account when the layers
+    that mention it are the same in both, in the same order: an account no layer of one stack
+    and not the other mentions (the shared layers keep their block order in both). -/
+theorem applyAll_agree_acct (ds es : List (Delta A S F)) (s : State A S F) (a : A)
+    (h : ds.filter (fun d => (d.acct a).isSome) = es.filter (fun d => (d.acct a).isSome)) :
+    (applyAll ds s).acct a = (applyAll es s).acct a := by
+  rw [← applyAll_filter_acct ds, ← applyAll_filter_acct es, h]
+
+/-- The same for a slot: no differing layer sets it or wipes its account. -/
+theorem applyAll_agree_slot (ds es : List (Delta A S F)) (s : State A S F) (a : A) (k : S)
+    (h : ds.filter (fun d => (d.slot a k).isSome || d.wiped a) =
+      es.filter (fun d => (d.slot a k).isSome || d.wiped a)) :
+    (applyAll ds s).slot a k = (applyAll es s).slot a k := by
+  rw [← applyAll_filter_slot ds, ← applyAll_filter_slot es, h]
+
 /-- The reader's account lookup (`stack-account`): the newest layer that mentions the
     address decides, else the base. -/
 def lookupAcct : List (Delta A S F) → State A S F → A → Option F

@@ -224,7 +224,7 @@
 (defvar *view-log* nil
   "True while the current tx's state accesses are streamed (set by observe-tx-begin! from
    *capture-reads*; never true while state is being loaded or persisted).")
-(declaim (special *cur-block* *cur-tx* *mpt-tracking* *current-world*))
+(declaim (special *cur-block* *cur-tx* *current-world*))
 (defun view-log-read (kind addr slot value)
   (fw-access! 0 kind *cur-block* *cur-tx* addr (word-int slot) value nil)
   value)
@@ -290,7 +290,6 @@
   (unless (zerop amount)
     (when *observe-capture* (observe-acct-touch! addr))
     (when *view-log* (fw-access! 2 :balance *cur-block* *cur-tx* addr 0 amount nil))
-    (when *mpt-tracking* (mpt-touch! addr))
     (with-acct (tb a) w addr (incf (acct-balance tb a) amount))))
 
 ;;; --- Storage: the native slot tables (c/world_slots.h; docs/native-storage.md) ---
@@ -457,11 +456,9 @@
 (defun account-delete! (w addr)
   "The storage view's account deletion (EELS destroy_account: SELFDESTRUCT at tx end, the
    EIP-161 sweep, the EIP-161 coinbase rule): balance, nonce, code, the whole storage and the
-   existence mark. The removed slots may have been written in earlier txs/blocks, so the
-   incremental root check is told to re-read the whole account (no-op unless armed)."
+   existence mark."
   (when *observe-capture* (observe-acct-touch! addr))
   (when *view-log* (view-log-write :account addr 0 t nil))
-  (when *mpt-tracking* (mpt-touch-all! addr))
   (with-acct (tb a) w addr
     (setf (acct-balance tb a) 0 (acct-nonce tb a) 0 (acct-code tb a) +no-code+)
     (world-storage-wipe! w addr)

@@ -135,9 +135,7 @@ uint64_t eita_cb_sstore(void *ctx, const u256_t *addr, const u256_t *slot, const
   h->val = *val;
   h->sstores++;
   uint64_t g = eita_spec_sstore_effect(h);
-  if ((h->flags & EITA_SH_VIEW) || h->watched ||
-      ((h->flags & EITA_SH_DIRTY) && !limb_eq(h->val.limb, h->cur.limb)))
-    h->hook(1, &h->addr, &h->key, &h->val, &h->cur);
+  if ((h->flags & EITA_SH_VIEW) || h->watched) h->hook(1, &h->addr, &h->key, &h->val, &h->cur);
   return g;
 }
 

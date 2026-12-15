@@ -6,12 +6,11 @@
 ;;;;                   chain-neutral block pipeline and driver, the EITA API package
 ;;;;   eita/chains     Ethereum, Arc, the OP-Stack chains, and EITA:REPLAY
 ;;;;   eita/fixtures   the BlockchainTests runner
-;;;;   eita/mpt-live   the incremental state-root validator (kept, not armed: chains/driver.lisp)
 ;;;;   eita/cli        bin/eita (asdf:make "eita/cli"), with the Engine API (`eita engine`)
 ;;;;                   and a Swank server (EITA_SWANK_PORT)
 ;;;;   eita/test       (asdf:test-system "eita"): the Lisp test suites and oracles (tests/)
 ;;;;
-;;;; Native artifacts (libeita, libkeccak_batch, libeita_pq, the Engine API edge) are built
+;;;; Native artifacts (libeita, libeita_pq, the Engine API edge) are built
 ;;;; by build.sh and found at RUN time (src/native/libraries.lisp), never baked into a fasl.
 ;;;; Dependencies come from ocicl (ocicl.csv pins them); build.sh shows how to load them.
 
@@ -92,13 +91,6 @@
   :serial t
   :components ((:file "runner")
                (:file "api")))
-
-(defsystem "eita/mpt-live"
-  :description "The incremental state-root validator. Loading it redefines the journal's
-   dirty-set hooks; it is not armed until it reads snapshots (src/chains/driver.lisp)."
-  :depends-on ("eita" (:require "sb-concurrency"))
-  :pathname "src/state/"
-  :components ((:file "mpt-live")))
 
 (defsystem "eita/cli"
   :description "bin/eita: replay, engine, fixtures, repl, check-root, recovery, version."

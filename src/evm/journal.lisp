@@ -78,35 +78,10 @@
 (defun ts-refund ()
   (mem-ref *tx-state* :int64 0))
 
-;;; Incremental state-root dirty hook. mpt-live.lisp (loaded only under
-;;; EITA_MPT_CHECK) redefines *mpt-tracking* / mpt-touch! to union the addr into
-;;; the per-block dirty set on a worker thread. These stubs make a normal replay
-;;; pay nothing (the inlined `when` folds away) and let replay-cl call the hook
-;;; unconditionally.
-(defvar *mpt-tracking* nil)
-;; NOT inline: mpt-live.lisp REDEFINES mpt-touch! after replay-cl is compiled.
-;; An inline stub would bake the no-op body into journal-push! et al., so the
-;; redefinition would never take effect. A plain funcall through the symbol's
-;; fdefinition picks up the live definition. The call sites already gate on
-;; *mpt-tracking*, so a normal run only pays a special-var read.
-;; SLOT (optional): for a STORAGE change pass the changed slot so the worker
-;; can update that contract's storage trie incrementally; NIL = an
-;; account-level change (balance/nonce/code/created).
-(defun mpt-touch! (addr &optional slot) (declare (ignore addr slot)) nil)
-;; Storage cleared WHOLESALE (no per-slot journal entry), so slot-level dirty
-;; tracking cannot see it. mpt-live.lisp redefines this to force a full re-read.
-(defun mpt-touch-all! (addr) (declare (ignore addr)) nil)
-
 (defun journal-push! (arena type addr key old-val)
   "Append a host-replayed JournalEntry (type 0 sstore / 2 balance) to
-   ARENA. Layout per c/tx_arena.h: type@0, addr@8, key@40, old_val@72.
-   Also records ADDR into the incremental state-root dirty set (no-op unless
-   EITA_MPT_CHECK armed it): every journaled write (storage 0, balance 2,
-   nonce 9, created 4/10) carries the addr of an account whose leaf changed."
+   ARENA. Layout per c/tx_arena.h: type@0, addr@8, key@40, old_val@72."
   (declare (inline u256-write))
-  ;; type 0 = SSTORE: KEY is the storage slot, so record (addr . slot) for
-  ;; slot-level dirty tracking. All other types are account-level (slot NIL).
-  (when *mpt-tracking* (mpt-touch! addr (when (zerop type) (word-int key))))
   (let* ((count (mem-ref arena :uint64 0))
          (e (inc-pointer (mem-ref arena :pointer 16)
                          (* count +journal-entry-bytes+))))
@@ -179,14 +154,6 @@
     (loop for n downfrom count above target do
       (let ((e (inc-pointer jdata (* (1- n) +journal-entry-bytes+))))
        (unless (= 255 (mem-ref e :uint64 0))
-        ;; Entry type 10 (`created`) is restored by dropping the account's WHOLE
-        ;; storage table, with no per-slot entry — so a reverted CREATE onto an
-        ;; address that already held storage would leave the incremental
-        ;; validator holding slots the world no longer has. Slots written inside
-        ;; the create are individually journaled (type 0) and would be covered,
-        ;; but pre-existing ones are not, so force a full re-read.
-        (when (and *mpt-tracking* (= 10 (mem-ref e :uint64 0)))
-          (mpt-touch-all! (u256-read (inc-pointer e 8))))
         ;; CL-side restore dispatch is emitted from the Lean spec
         ;; (Evm.CL.HostEmit.revertDispatch → spec-restore-journal-entry):
         ;; 0 sstore, 2 balance, 3 selfdestruct-mark, 9 nonce, 10 created,

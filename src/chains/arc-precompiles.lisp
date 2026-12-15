@@ -539,12 +539,7 @@
   "storeGasValues(n, …): the precompile\'s single `write` of the packed word."
   (let ((slot (arc-gas-values-slot n)) (word (arc-pack-gas-values gas-used smoothed next-base-fee)))
     (fault-slot! +arc-system-accounting+ slot)
-    ;; UNJOURNALED on purpose (a post-block write has no frame to revert into), so the
-    ;; incremental state-root dirty-set hooks in journal-push! cannot see it. Touch by hand, as every
-    ;; non-journaled writer must. Without this, block 1
-    ;; of Arc mainnet already diverges: the ring slot changes and the incremental
-    ;; account trie never hears about it.
-    (when *mpt-tracking* (mpt-touch! +arc-system-accounting+ slot))
+    ;; UNJOURNALED on purpose (a post-block write has no frame to revert into)
     (setf (storage-of world +arc-system-accounting+ slot) word)))
 
 (defun arc-u64-arg (input-ptr input-len i)
