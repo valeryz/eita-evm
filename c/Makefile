@@ -56,11 +56,6 @@ else
 endif
 
 LIB := libeita.$(LIBEXT)
-# Batched keccak for the incremental state-root worker: its own shared library, so
-# libeita is never relinked for it. src/native/libraries.lisp opens it; without it the
-# worker fails with "the alien function eita_keccak256_batch_par is undefined" the
-# first time a trie level is wide enough to batch.
-KBATCH := libkeccak_batch.$(LIBEXT)
 
 ## handlers.S is emitted Mach-O ARM64 (lake exe emitARM64). On Linux the same
 ## ARM64 instructions need ELF directives/relocations: .text, no leading symbol
@@ -96,7 +91,7 @@ CXX_OBJS := $(addprefix $(BUILD)/, $(notdir $(CXX_SRCS:.cpp=.o)))
 PQLIB  := libeita_pq.$(LIBEXT)
 BASELIB := libeita_base.$(LIBEXT)
 
-all: $(LIB) $(KBATCH) $(PQLIB) $(BASELIB)
+all: $(LIB) $(PQLIB) $(BASELIB)
 
 ## Arc's PQ precompile (0x1800…0004, Evm.Arc.Spec.Pq) verifies SLH-DSA-SHA2-128s, done
 ## with the `slh-dsa` crate, and FIPS 205 SLH-DSA is NOT SPHINCS+ round-3.1 (the
@@ -116,12 +111,6 @@ $(PQLIB): ../rust/pq/src/lib.rs ../rust/pq/Cargo.toml
 $(BASELIB): ../rust/base/src/lib.rs ../rust/base/Cargo.toml ../rust/base/Cargo.lock
 	cd ../rust/base && cargo build --release --locked
 	cp ../rust/base/target/release/$(BASELIB) $@
-
-# Self-contained (it carries its own keccak core) and -fvisibility=hidden, so the only
-# symbols it exports are its two batch entry points. Without that it also exported
-# eita_keccak256_sha3, which libeita exports too, and the winner depended on dlopen order.
-$(KBATCH): $(LEAN_C)/keccak_batch.c $(LEAN_C)/keccak_sha3.c | $(BUILD)
-	$(CC) $(CFLAGS) -fvisibility=hidden $(SHARED) -O2 -o $@ $(LEAN_C)/keccak_batch.c $(LEAN_C)/keccak_sha3.c -lpthread
 
 ## Mach-O -> ELF transform for the threaded interpreter asm:
 ##   .section __TEXT...  -> .text

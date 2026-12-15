@@ -233,8 +233,7 @@
   "A block-level credit (EELS create_ether outside a tx: a reward, a withdrawal), the
    primitive the emitted spec-block-credits calls: no journal, no tx."
   (fault-account! addr)                         ; a lazy world starts empty
-  (incf (balance-of *current-world* addr) wei)
-  (when *mpt-tracking* (mpt-touch! addr)))
+  (incf (balance-of *current-world* addr) wei))
 
 ;;; --- Post-block: rewards, withdrawals, requests -------------------------------------
 

@@ -218,7 +218,6 @@
       (setf *cur-tx* +postblock-tx+)
       (run-post-block! world n blk total-gas coinbase block-ctx)
       (verify-block! n blk total-gas txs our-gas receipts)
-      (when *mpt-armed* (mpt-post-block-hook n world))
       ;; block N ends: its events to the subscribers (an observer claims N once it verified)
       (stream-commit! n)
       (setf (gethash n *block-hashes*) (blk-hash blk))
@@ -432,22 +431,9 @@
                  (fw-drain)
                  (when *full-state* (finish-anchors! end))))
         (progn (stream-finalize!)
-               (stop-background!)
-               (when (and *mpt-armed* (fboundp 'mpt-stop-worker)) (mpt-stop-worker))))
+               (stop-background!)))
       (format t "~&summary: txs=~D  gate-mismatches=~D  type4=~D  source-rpc-calls=~D  offline-misses=~D~%"
               (getf *stats* :txs) (getf *stats* :mismatches) (getf *stats* :type4)
               *rpc-calls* *offline-misses*))))
 
-;;; The trie (state/mpt.lisp, Lean-mirrored) backs the receipts-root gate (receipts.lisp) and,
-;;; with EITA_MPT_CHECK, the incremental state-root validator (state/mpt-live.lisp): one
-;;; persistent account trie on a worker thread fed per-block dirty sets. The worker is a
-;;; live aux thread, so a run that also forks would hit SBCL's "cannot fork with multiple
-;;; threads running" — the driver does not fork.
-;;; The incremental validator (state/mpt-live.lisp, system eita/mpt-live) is kept but cannot
-;;; be armed: a snapshot-backed world evicts cold accounts, so the worker can be neither
-;;; seeded from it nor resumed into. Arming it needs the worker seeded from snap-N/ and the
-;;; anchor verdict (n expected computed ok content-hash) taken from it in place of
-;;; `eita check-root`. Until then EITA_MPT_CHECK is refused, not silently ignored.
-(at-startup refuse-mpt-check
-  (when (sb-ext:posix-getenv "EITA_MPT_CHECK")
-    (error "EITA_MPT_CHECK: the incremental validator cannot be armed until it reads snapshots (step F); run with snapshot root checks instead")))
+

@@ -57,7 +57,7 @@ The generated journal-restore dispatch (`spec-restore-journal-entry`, emitted fr
 `HostEmit.RestoreAction.toCL`) calls the view too, so a revert is a logged write.
 
 Outside the view, by design (not tx reads): loading (`populate-world`, `chain-io`,
-`state-anchors`), persistence (`snapshot-world`, `mpt-live`), fixture checks (`compare-post`,
+`state-anchors`), persistence (`snapshot-world`), fixture checks (`compare-post`,
 `capture-tx-state`), and an observer's own pre-image/post reads.
 
 ## 3. The effect IR (`lean/Evm/CL/EffectIR.lean`)
@@ -823,11 +823,11 @@ None reached the gates: fact rows and headers were unchanged, fixtures identical
   keeps it. Listed as expected failures with that reason; the fix needs the spec's child run
   to return the halted child's touched set.
 
-### Presence and storage: `world-account-present-p` vs `mpt-live` (decided with EELS)
+### Presence and storage: `world-account-present-p` vs the snapshot's S1 (decided with EELS)
 
 EELS: an account exists iff it has an account object; storage lives under an account
 (`set_storage` asserts the account exists), so **storage implies existence**, also for an
-account whose nonce, balance and code are all zero. `mpt-live` (trie membership:
+account whose nonce, balance and code are all zero. S1 (`s1-included-p`, trie membership:
 non-empty ∨ nonzero storage ∨ marked) states exactly that and is right.
 `world-account-present-p` (marked ∨ non-empty) ignores storage; it is right on every state
 the replay builds, because every path that can leave an empty account with storage marks it

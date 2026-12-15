@@ -19,16 +19,17 @@ This file is that algorithm's specification, written against `Evm.Trie.patricial
   children), `refAt`/`assemble` (the dense branches over a frontier function), `FrontierOK`.
 * **F1, locality** (`prefixed_update`, `subRef_update`): writes to keys outside prefix `p`
   leave the subtrie under `p` unchanged. A congruence: it never unfolds `patricialise`.
-* **F2, update** (`frontierOK_update`, `frontierOK_step`, `refAt_congr`,
+* **F2, update** (`frontierOK_update`, `frontierOK_step`, `frontierOK_stepBy`, `refAt_congr`,
   `refAt_step_clean`): a frontier that was right before the block, recomputed on the dirty
-  prefixes and kept on the clean ones, is right after it; a dense branch with no dirty prefix
-  under it keeps its reference.
+  prefixes (or any superset of them, `stepFrontierBy`) and kept on the others, is right after
+  it; a dense branch with no dirty prefix under it keeps its reference.
 * **L2, decomposition** (`patricialise_assemble`): under `DenseAbove d`, the trie is the
   dense branches over its depth-`d` subtrie references. **Proved**, assuming `Keccak32`.
 * **L1′, emission** (`buildFrontier`, `build_emits_frontier`): the depth-`d` stack builds of
   the sorted leaves' prefix runs are the frontier. Completeness is proved
   (`buildFrontier_complete`); soundness is **stated, `sorry`**.
-* `Trie1.root_step`: one trie's incremental root after a block equals the root of its
+* `Trie1.root_step`, `Trie1.root_stepBy`: one trie's incremental root after a block (or a
+  range of blocks, its dirty set a superset of the written prefixes) equals the root of its
   post-state leaves, from L2 and F2. **Proved.**
 * **L4, two levels** (`stateRoot_two_levels`): the world-state root is the account trie
   over leaves carrying their storage tries' roots, in any order of distinct hashed keys
@@ -46,11 +47,12 @@ returns 32 bytes; the FFI is `opaque`), is the run-time "32-byte references" che
 time the unproved steps keep their checks: the header root at every anchor, `DenseAbove` on
 every recomputed dense branch, 32-byte references, and the resume self-check.
 
-`src/state/root.lisp` mirrors F0 one to one (`frontier-subref` = `subRef`, `dense-above-p` =
-`DenseAbove`, `assemble` = `assemble` over `refAt`), as it mirrors `Trie.Stack`;
-`tests/frontier.lisp` checks them against `eita.mpt:trie-root`, over random tries and over a
-v2 snapshot's key ranges as blocks of writes arrive (the clean prefixes kept, F2). The root
-worker (specified, not yet written) adds the per-bucket rebuild, `buildFrontier`'s runs. -/
+`src/state/root.lisp` mirrors this one to one, as it mirrors `Trie.Stack`: its `bucketer` is
+`buildFrontier` (a stack build per prefix run, `subRef`), `levels-root` is `Trie1.root` over
+`stepFrontierBy` (the branches above the dirty prefixes recomputed, `refAt`; :SPARSE when
+`DenseAbove` fails, the whole rebuild). `eita check-root --from` steps every trie of an anchor
+from the previous anchor's frontier; `tests/frontier.lisp` checks all of it against
+`eita.mpt:trie-root` and the full pass, over random tries and over v2 stacks. -/
 
 namespace Evm.Trie.Frontier
 open Evm Evm.Trie Evm.Trie.Stack
@@ -202,6 +204,30 @@ def stepFrontier (F : List UInt8 → Rlp.Item) (post : Items) (D : Writes) : Lis
 theorem frontierOK_step {d : Nat} {F : List UInt8 → Rlp.Item} {items : Items} {D : Writes}
     (hF : FrontierOK d F items) : FrontierOK d (stepFrontier F (update items D) D) (update items D) :=
   frontierOK_update hF (fun p _ h => by simp [stepFrontier, h]) (fun p _ h => by simp [stepFrontier, h])
+
+/-- The step over a dirty set `S` that may name clean prefixes too (`eita check-root --from`
+    rebuilds every bucket a differing layer holds a key under, written or not). -/
+def stepFrontierBy (F : List UInt8 → Rlp.Item) (post : Items) (S : List UInt8 → Bool) :
+    List UInt8 → Rlp.Item :=
+  fun p => if S p then subRef p post else F p
+
+/-- **Superset.** Stepping by any superset of the dirty prefixes is right: a rebuilt clean prefix
+    gets its old reference back (F1). -/
+theorem frontierOK_stepBy {d : Nat} {F : List UInt8 → Rlp.Item} {items : Items} {D : Writes}
+    {S : List UInt8 → Bool} (hF : FrontierOK d F items) (hS : ∀ p, dirty D p = true → S p = true) :
+    FrontierOK d (stepFrontierBy F (update items D) S) (update items D) :=
+  frontierOK_update hF
+    (fun p hp h => by
+      unfold stepFrontierBy
+      by_cases hs : S p = true
+      · simp only [hs, ite_true]; rw [subRef_update p items D h, hF p hp]
+      · simp only [hs, Bool.false_eq_true, ite_false])
+    (fun p _ h => by simp [stepFrontierBy, hS p h])
+
+/-- **The full pass** is the step with every prefix dirty, from any frontier (none). -/
+theorem frontierOK_all {d : Nat} (F : List UInt8 → Rlp.Item) (post : Items) :
+    FrontierOK d (stepFrontierBy F post fun _ => true) post :=
+  fun p _ => by simp [stepFrontierBy]
 
 /-- A dense reference depends only on the frontier entries under it: the worker recomputes only
     the dense branches above changed entries. -/
@@ -466,6 +492,28 @@ theorem Trie1.root_step (hk : Keccak32) (t : Trie1) (n : Nat) (items : Items) (D
   · rename_i h
     obtain ⟨hd0, hne, hdense⟩ := h
     have hok := frontierOK_step (D := D) hF
+    rw [assemble_congr (F := fun p => subRef p (update items D)) (Nat.pos_of_ne_zero hd0) hok,
+      ← patricialise_assemble hk t.d n _ hwf (Nat.pos_of_ne_zero hd0) hdn hne hdense]
+    have : (update items D).isEmpty = false := by
+      cases h : update items D with
+      | nil => exact absurd h hne
+      | cons _ _ => rfl
+    simp [rootN, this]
+  · rfl
+
+/-- `Trie1.root_step` over a superset dirty set: the root `eita check-root` computes, from a
+    right frontier, is the post-state's. -/
+theorem Trie1.root_stepBy (hk : Keccak32) (t : Trie1) (n : Nat) (items : Items) (D : Writes)
+    (S : List UInt8 → Bool) (hS : ∀ p, dirty D p = true → S p = true)
+    (hF : FrontierOK t.d t.F items) (hwf : WellFormed n (update items D)) (hdn : t.d ≤ n) :
+    ({ t with F := stepFrontierBy t.F (update items D) S } : Trie1).root (update items D) =
+      rootN (update items D) := by
+  unfold Trie1.root
+  simp only
+  split
+  · rename_i h
+    obtain ⟨hd0, hne, hdense⟩ := h
+    have hok := frontierOK_stepBy (D := D) hF hS
     rw [assemble_congr (F := fun p => subRef p (update items D)) (Nat.pos_of_ne_zero hd0) hok,
       ← patricialise_assemble hk t.d n _ hwf (Nat.pos_of_ne_zero hd0) hdn hne hdense]
     have : (update items D).isEmpty = false := by
