@@ -1196,13 +1196,13 @@
    (SLOT-FN sap off), ascending by hslot, tombstones dropped unless KEEP-ZERO; then
    (ACCT-FN sap off nslots wiped): the newest record of the account, the count of slots
    passed to SLOT-FN, and whether a composed layer wiped the account (SLOT-FN NIL: the slots
-   are skipped, through BASE's fence; NSLOTS and WIPED NIL). BASE's slots are read
+   are not read at all; NSLOTS and WIPED NIL). BASE's slots are read
    by a cursor (they come in the accounts' order, S5 checked), the layers' through their
    fences. RELEASE: drop BASE's pages behind the cursors (a scan of the whole file)."
   (multiple-value-bind (blo bhi)
       (flet ((k64 (k) (and k (concatenate '(simple-array (unsigned-byte 8) (*)) k (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))))
         (values (k64 lo) (k64 hi)))
-    (let* ((brun (and base (snap-run base :storage blo bhi)))
+    (let* ((brun (and base slot-fn (snap-run base :storage blo bhi)))   ; no slots: no cursor
            (bsap (and base (mapping-sap (snap-slot-map base))))
            (bi (if brun (run-i brun) 0)) (bn (if brun (run-j brun) 0))
            (arel (and release base (+ +header+ (* +acct-rec-2+ (run-i (snap-run base :accounts lo hi))))))
@@ -1217,9 +1217,9 @@
            (when (and (< bi bn) (plusp (cmp-key hkey bsap (+ +header+ (* bi +slot-rec-2+)) 32)))
              (error "~A: slot record ~D belongs to no account (S5)" (snap-dir base) bi))
            (multiple-value-bind (slo shi) (storage-range hkey)
-             (let ((bj (if (or slot-fn (= bi bn)) bi (run-j (snap-run base :storage slo shi)))))
+             (let ((bj bi))
                (declare (type fixnum bj))
-               (loop while (and slot-fn (< bj bn) (base-at-p bj)) do (incf bj))
+               (loop while (and (< bj bn) (base-at-p bj)) do (incf bj))
                (let* ((runs (and slot-fn
                                  (let ((rs (slot-runs layers nil hkey slo shi)))
                                    (if (or (some #'run-stop rs) (= bj bi)) rs
