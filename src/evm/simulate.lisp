@@ -70,7 +70,7 @@
            (overlay-hooks saved lazy eita.state::*fault-account-hook* eita.state::*fault-slot-hook*)
          (let ((*simulating* t)
                (*observer* nil) (*observe-capture* nil) (*view-log* nil) (*capture-reads* nil)
-               (*readset-dir* nil) (*mpt-tracking* nil)
+               (*readset-dir* nil)
                (eita.state::*keep-zero-slots* t)
                (eita.state::*fault-account-hook* fa) (eita.state::*fault-slot-hook* fs)
                (eita.state::*storage-wipe-hook* wipe)

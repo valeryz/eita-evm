@@ -310,13 +310,25 @@ Bottom level first keeps every level of 8 KiB or more page-aligned without paddi
 bucket's entry and its 15 siblings (512 B) share one page. Size per anchor: Ethereum 5.15 GB
 (`accounts.frt` 0.57 GB, `storage.frt` 2.75 GB, `roots.dat` 1.8 GB), Arc under 0.2 GB.
 
-**The full pass writes it today.** `eita check-root --emit-frontier DIR` (every anchor's check
-passes `<state>/frontiers/frontier-N/`) writes the frontier from the same walk, with no extra read: each
-trie's stack build hands over its frames' children at depth d−1 (Lean `build_emits_frontier`),
-and a trie is written only when the levels hashed from them give the root the pass computed
-(else a contract has no region, and is rebuilt whole). The account frontier needs D ≥ 2 (over
-2,048 accounts); a contract's d comes from the count of its records in the stack (an upper
-bound of n_c). Each file carries the header of §3 (tables 9 `accounts.frt`, 10 `storage.frt`,
+**Every anchor's check writes it, from the previous one.** `eita check-root --emit-frontier DIR`
+(every anchor's check passes `<state>/frontiers/frontier-N/`) holds every trie as its frontier
+and rebuilds the dirty buckets, each by a stack build at its prefix (Lean `buildFrontier`),
+then the branches above them (`levels-root`: Lean `Trie1.root` over `stepFrontierBy`,
+`frontierOK_stepBy`, `Trie1.root_stepBy`), checking DenseAbove on each. With
+`--from FRONTIER-DIR COMPOSITION` (the newest published frontier-A/ over the same base, and the
+stack it was published for, from its anchor line) the dirty keys are those held by a component of
+one stack and not the other (`Persist/Layered.lean` `applyAll_agree_acct`, `_slot`: the views
+agree on every other key, a compaction across A included); a contract they touch is stepped
+from its region, or rebuilt whole when a differing component wiped it or the step leaves its
+depth's band or DenseAbove; an untouched one keeps its `roots.dat` root and region, copied over.
+The full pass is the same pass with no seed and every bucket dirty; a seed that does not apply
+(another base, a component missing, not that stack's block and root) is the full pass, said so.
+A trie whose levels are not dense gets no frontier (a contract no region, rebuilt whole); the
+account frontier needs D ≥ 2 (over 2,048 accounts); a rebuilt contract's d comes from the count
+of its records in the stack (an upper bound of n_c), a stepped one keeps its d. So a check from
+a seed writes the full pass's `accounts.frt`, `roots.dat` and `roots.idx` byte for byte and the
+same counts, while a region's depth may differ within its band (its root may not). Each file
+carries the header of §3 (tables 9 `accounts.frt`, 10 `storage.frt`,
 11 `storage.dir`, 12 `roots.dat`, 13 `roots.idx`, a u32 count per entry); integers are
 big-endian; a `storage.dir` offset is the region's position in `storage.frt`, header included;
 the manifest counts `:accounts :storage :regions :roots`. It is written to `.tmp-frontier-N/`
@@ -325,6 +337,8 @@ beside it, renamed into place only when the root matched, and the two newest fro
 once per check, so staging, rename and pruning all happen on that disk.
 `frontier-read` (src/state/root.lisp) reads one back: every stored level against the one
 hashed from below, every region against its `roots.dat` root, `roots.idx`, and the root.
+The replay keeps the seed's components (the GC's pin) and never composes layers across its
+block in a minor compaction (`compaction-step!`), so the differing components stay few.
 
 The root worker writes `frontier-N/` (at every anchor; a full pass is to write the first) and is
 its only reader; execution never reads it. Major compaction checks it entry by entry at its
@@ -562,18 +576,21 @@ statement that connects the worker to the trie spec (`lean/Evm/Trie/Frontier.lea
 
 - **Proved** (Lean, standard axioms only):
   - F1, locality: `prefixed_update`, `subRef_update` (a clean prefix's subtrie is unchanged);
-  - F2, the frontier update: `frontierOK_update`, `frontierOK_step`, `refAt_congr`,
-    `refAt_step_clean`, `assemble_congr`;
+  - F2, the frontier update: `frontierOK_update`, `frontierOK_step`, `frontierOK_stepBy`
+    (any superset of the written prefixes rebuilt: the anchor check's dirty buckets),
+    `refAt_congr`, `refAt_step_clean`, `assemble_congr`;
   - L1′'s completeness: `buildFrontier_complete` (the streaming build emits every prefix);
   - F3, `compose-range`: `viewRange_slot`, `viewRange_acct` (`Persist/Layered.lean` Part E);
+    the dirty set of a check from a seed: `applyAll_agree_acct`, `applyAll_agree_slot` (two
+    stacks agree on every key no component of one and not the other holds);
   - recovery with frontiers: `gc_keeps_resume_components` and the Part D lemmas over
     `Comp.frontier`.
 - **Stated, `sorry`** (listed in `scripts/generated/verification-stats.md`):
   `patricialise_assemble` (L2, decomposition), `build_emits_frontier` (L1′, soundness),
   `stateRoot_two_levels` (L4, the account trie over the storage roots),
   `layered_frontier_root_eq` (R: the worker's step over the composed stack yields the fork's
-  `stateRootBytes`). `Trie1.root_step` (one trie's incremental root equals the root of its
-  post-state) is proved from F2 and L2 and carries L2's `sorry`. L2, L1′ and L4 wait on the
+  `stateRootBytes`). `Trie1.root_step` and `Trie1.root_stepBy` (one trie's incremental root
+  equals the root of its post-state) are proved from F2 and L2 and carry L2's `sorry`. L2, L1′ and L4 wait on the
   total trie spec (`patricialise`, `nodeRef` and RLP are `partial def`s) and on the order
   independence of `rootBytes`.
 - **Modelled** (Veil, safe; `verify/protocols/`):
@@ -586,4 +603,5 @@ statement that connects the worker to the trie spec (`lean/Evm/Trie/Frontier.lea
 - **Checked at run time** where a step is not proved: the header root every block (every
   catch-up interval, bisected on mismatch), DenseAbove on every recomputed dense branch,
   32-byte references, the compaction's in-pass root and its entry-by-entry frontier
-  comparison, the resume self-check.
+  comparison, the resume self-check, and every anchor's root against its header (a check from
+  a seed included: `tests/frontier.lisp` part 4 holds it to the full pass and the model).

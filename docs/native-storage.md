@@ -55,7 +55,6 @@ Every Lisp path that touches storage goes through the native accessors. Core (`s
 | `do-storage-changes`, `observe-slot-touch!`, `observe-tx-end!` | evm/observe-tx.lisp | observers' pre/post values | the first-touch log and the current value (§5) |
 | `write-ram-tables`, `ram-layer-op`, `back-world!`, snapshot layers | state/snapshot-world.lisp | checkpoints, layered snapshots | `eita_ws_map` per account |
 | `copy-world*`, `populate-world`, `world-state-root` | state/worlds.lisp | fixtures, roots | copy / map the native table |
-| `mpt-full-slot-list`, `mpt-account-snapshot(-full)`, `mpt-post-block-hook` | state/mpt-live.lisp | the incremental root checker | `eita_ws_map`; its dirty set through the hook |
 | `load-genesis-alloc` | state/anchors.lisp | genesis | `eita_ws_put` |
 | `compare-post` | fixtures/runner.lisp | fixture post-state check | `eita_ws_get` |
 | `storage`, `set-storage` | eita.lisp | public API | the accessors |
@@ -115,8 +114,7 @@ Observers see storage in three tiers:
   SLOAD/SSTORE calls the hook, which calls `*storage-access-hook*` synchronously, in execution
   order;
 - **(c) the hook mode**: the native effect plus one Lisp call per access (`cb-storage-hook`) while
-  the read stream is on (it sees each read and write: the storage view), and per changing SSTORE
-  while the incremental root checker tracks dirty slots.
+  the read stream is on (it sees each read and write: the storage view).
 
 ## 6. Tests
 

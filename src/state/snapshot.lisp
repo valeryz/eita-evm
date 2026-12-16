@@ -1188,22 +1188,21 @@
   (view-map-storage-h layers base hkey (lambda (k v) (declare (ignore k v)) (return-from view-has-storage-h t)))
   nil)
 
-(defun compose-accounts-2 (layers base lo hi slot-fn acct-fn &key keep-zero release slots-fn)
+(defun compose-accounts-2 (layers base lo hi slot-fn acct-fn &key keep-zero release)
   "The one pass over a version 2 stack, LAYERS (snaps, newest first) over BASE (or NIL),
    for the accounts whose hashed key is in [LO, HI) (32 octets; NIL: unbounded), in key
    order: per account any source holds, first its slots composed over their sources
    (`slot-runs`: newest wins, up to the first source that wiped the account) to
    (SLOT-FN sap off), ascending by hslot, tombstones dropped unless KEEP-ZERO; then
    (ACCT-FN sap off nslots wiped): the newest record of the account, the count of slots
-   passed to SLOT-FN, and whether a composed layer wiped the account. BASE's slots are read
+   passed to SLOT-FN, and whether a composed layer wiped the account (SLOT-FN NIL: the slots
+   are not read at all; NSLOTS and WIPED NIL). BASE's slots are read
    by a cursor (they come in the accounts' order, S5 checked), the layers' through their
-   fences. RELEASE: drop BASE's pages behind the cursors (a scan of the whole file).
-   SLOTS-FN (n): before an account's slots, N the records its sources hold for it (an upper
-   bound of the count to come: the frontier writer sizes the storage trie's depth by it)."
+   fences. RELEASE: drop BASE's pages behind the cursors (a scan of the whole file)."
   (multiple-value-bind (blo bhi)
       (flet ((k64 (k) (and k (concatenate '(simple-array (unsigned-byte 8) (*)) k (make-array 32 :element-type '(unsigned-byte 8) :initial-element 0)))))
         (values (k64 lo) (k64 hi)))
-    (let* ((brun (and base (snap-run base :storage blo bhi)))
+    (let* ((brun (and base slot-fn (snap-run base :storage blo bhi)))   ; no slots: no cursor
            (bsap (and base (mapping-sap (snap-slot-map base))))
            (bi (if brun (run-i brun) 0)) (bn (if brun (run-j brun) 0))
            (arel (and release base (+ +header+ (* +acct-rec-2+ (run-i (snap-run base :accounts lo hi))))))
@@ -1217,21 +1216,21 @@
            (dotimes (i 32) (setf (aref hkey i) (sb-sys:sap-ref-8 sap (+ off i))))
            (when (and (< bi bn) (plusp (cmp-key hkey bsap (+ +header+ (* bi +slot-rec-2+)) 32)))
              (error "~A: slot record ~D belongs to no account (S5)" (snap-dir base) bi))
-           (let ((bj bi))
-             (declare (type fixnum bj))
-             (loop while (and (< bj bn) (base-at-p bj)) do (incf bj))
-             (let* ((runs (multiple-value-bind (slo shi) (storage-range hkey)
-                            (let ((rs (slot-runs layers nil hkey slo shi)))
-                              (if (or (some #'run-stop rs) (= bj bi)) rs
-                                  (append rs (list (make-run bsap bi bj +slot-rec-2+ 64)))))))
-                    (n (progn (when slots-fn (funcall slots-fn (reduce #'+ runs :key (lambda (r) (- (run-j r) (run-i r))))))
-                              (compose-range runs slot-fn :drop-zero (and (not keep-zero) 64)))))
-               (setf bi bj)
-               (when (and release (>= (- (+ +header+ (* bi +slot-rec-2+)) srel) +release-step+))
-                 (release-range (snap-slot-map base) srel (setf srel (+ +header+ (* bi +slot-rec-2+)))))
-               (when (and arel (sb-sys:sap= sap (mapping-sap (snap-acct base))) (>= (- off arel) +release-step+))
-                 (release-range (snap-acct base) arel (setf arel off)))
-               (funcall acct-fn sap off n (some #'run-stop runs))))))
+           (multiple-value-bind (slo shi) (storage-range hkey)
+             (let ((bj bi))
+               (declare (type fixnum bj))
+               (loop while (and (< bj bn) (base-at-p bj)) do (incf bj))
+               (let* ((runs (and slot-fn
+                                 (let ((rs (slot-runs layers nil hkey slo shi)))
+                                   (if (or (some #'run-stop rs) (= bj bi)) rs
+                                       (append rs (list (make-run bsap bi bj +slot-rec-2+ 64)))))))
+                      (n (and slot-fn (compose-range runs slot-fn :drop-zero (and (not keep-zero) 64)))))
+                 (setf bi bj)
+                 (funcall acct-fn sap off n (some #'run-stop runs))
+                 (when (and release (>= (- (+ +header+ (* bi +slot-rec-2+)) srel) +release-step+))
+                   (release-range (snap-slot-map base) srel (setf srel (+ +header+ (* bi +slot-rec-2+)))))
+                 (when (and arel (sb-sys:sap= sap (mapping-sap (snap-acct base))) (>= (- off arel) +release-step+))
+                   (release-range (snap-acct base) arel (setf arel off))))))))
         (when (< bi bn) (error "~A: ~D slot records belong to no account (S5)" (snap-dir base) (- bn bi)))))))
 
 (defun write-composed (tmpdir chain-id block root layers base &key parent provenance)

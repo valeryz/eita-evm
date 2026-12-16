@@ -17,7 +17,7 @@
 ;;; Lean terms (c/generated/storage_effect.c, Evm.CL.EffectC) against the native slot tables.
 ;;; Lisp is called for data and observation only: cb-storage-learn (an account's id),
 ;;; cb-storage-fault (a lazy world's absent key) and cb-storage-hook (after the effect: the
-;;; read stream, the watched accounts, the incremental root checker's dirty slots).
+;;; read stream, the watched accounts).
 (defstartup *storage-host* (foreign-symbol-pointer "eita_sh_g"))
 
 (declaim (inline storage-host-sync!))
@@ -29,7 +29,7 @@
           (mem-ref h :pointer 8) *tx-state*
           (mem-ref h :uint64 16) *fork-ord*
           (mem-ref h :uint64 24) (logior (if *observer* 4 0) (if eita.state::*fault-slot-hook* 8 0)
-                                         (if *view-log* 16 0) (if *mpt-tracking* 32 0))
+                                         (if *view-log* 16 0))
           (mem-ref h :uint64 80) (if eita.state::*keep-zero-slots* 1 0))))
 
 (defvar *storage-watch* '()
@@ -58,16 +58,15 @@
 (defcallback cb-storage-hook :void ((op :uint64) (addr :pointer) (key :pointer) (val :pointer) (cur :pointer))
   "After an SLOAD (OP 0: VAL the value read) or SSTORE (OP 1: VAL the value written over CUR)
    of the account at ADDR: the read stream sees what the effect read and wrote (an SSTORE
-   that changes its slot reads it again for the journal entry, then writes), the root checker
-   the changed slot, the watch hook the access."
+   that changes its slot reads it again for the journal entry, then writes), the watch hook
+   the access."
   (let ((a (read-addr addr)) (v (u256-read val)))
     (if (zerop op)
         (when *view-log* (eita.state::view-log-read :storage a key v))
         (let ((c (u256-read cur)))
           (when *view-log*
             (eita.state::view-log-read :storage a key c)
-            (unless (= v c) (eita.state::view-log-read :storage a key c) (eita.state::view-log-write :storage a key c v)))
-          (when (and *mpt-tracking* (/= v c)) (mpt-touch! a (word-int key)))))
+            (unless (= v c) (eita.state::view-log-read :storage a key c) (eita.state::view-log-write :storage a key c v)))))
     (when (and *storage-watch* *storage-access-hook* (member a *storage-watch*))
       (funcall *storage-access-hook* (if (zerop op) :sload :sstore) a (word-int key) v))))
 

@@ -14,8 +14,8 @@
 `(asdf:test-system "eita")` (the system `eita/test`, `tests/harness.lisp`) runs, in one image
 with the engine loaded: the native-handler checks (CALL family, STATICCALL, `eita_run`, the
 u256-width regressions of JUMP, RETURN and CALL memory expansion), the modexp gas vectors, the
-MPT oracles (mainnet genesis root, incremental trie = rebuild), the streaming state root
-against the trie, layered snapshots against the Lean model, the Arc PQ precompile on its real
+MPT oracle (mainnet genesis root), the streaming state root
+against the trie and the incremental one (from a frontier) against the full pass, layered snapshots against the Lean model, the Arc PQ precompile on its real
 call, Arc transactions against arc-node's own results (`arc-difftest`: status, gas, logs and
 post-state recorded from arc-node's EVM on the same pre-state), the recovery decisions and the call-gas and SSTORE-gas natives against the Lean vector
 generators (`lake build recoveryVectors callGasVectors sstoreGasVectors`), the Engine API's
