@@ -73,6 +73,7 @@ import Evm.CL.PushWide
 import Evm.CL.Target
 import Evm.Arc.Spec.NativeCoin
 import Evm.Arc.Spec.Pq
+import Evm.Arc.Spec.Ed25519
 import Evm.Arc.Spec.BlockSystem
 import Evm.Trie.CheckpointSchedule
 import Evm.Trie.Stack
