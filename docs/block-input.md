@@ -98,7 +98,7 @@ state is `<PREFIX>_FROM_GENESIS`.
   its chain id and fork times are read from that genesis.json, the fork of each block is
   `Evm.Fork.ofTimes` at those times, and a genesis that is not of that shape (a fork out of
   order or after BPO2, a blob schedule other than the Lean one) is refused.
-- The other chains run the same way: `--chain arc-mainnet` / `arc-testnet`
+- The other chains run the same way: `--chain arc`
   (`src/chains/arc.lisp`; the chain's `genesis.json` via `--genesis`), `--chain base` /
   `opt` / `world` (`src/chains/op.lisp`, OP Stack: `--genesis FILE` runs them from the
   chain's genesis alloc — Base's is the superchain-registry `base.json.zst` of the last revision that listed

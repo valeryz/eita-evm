@@ -14,7 +14,7 @@
 ;;;; total formula — a live consistency check between the two derived forms.
 ;;;;
 ;;;; Why this exists: genesis gives every 0x1800…00xx a one-byte placeholder
-;;;; code (0x01 on testnet, 0xEF on mainnet); a stock EVM executing it halts and
+;;;; code (0xEF); a stock EVM executing it halts and
 ;;;; burns all forwarded gas. Arc's client intercepts these addresses (CallFrom
 ;;;; only as the target of a CALL or STATICCALL: arc-call-from-intercepts-p).
 ;;;; SystemAccounting 0x1800…0002's user calls: arc-get-gas-values / arc-store-gas-values-call.
@@ -41,12 +41,6 @@
   (unless (= from to)
     (observe-log! +arc-system-address+ (list +erc20-transfer-topic+ from to) (arc-abi-u256 value))))
 
-(defparameter *arc-zero6* t
-  "ArcHardfork::Zero6 active for the current block. The spec (Evm.Arc.Spec.NativeCoin)
-   encodes only the Zero6+ precompile rules (account-load costs and the +25000
-   empty-recipient surcharge, ungated), so blocks
-   before Zero6 (testnet ts < 1779894517; mainnet: none) are NOT reproducible from
-   the source — the driver refuses them loudly rather than run a partial model.")
 (defparameter *arc-zero7* nil
   "Zero7 active for the block being replayed. Gates the CallFrom precompile
    (`arc-precompile-p`: 0x1800…0003 is CallFrom only from Zero7).")
@@ -394,12 +388,11 @@
        (not (eql *call-depth* *arc-callfrom-child-depth*))))
 
 (defun arc-placeholder-run (addr gas)
-  "ADDR run as code: its genesis placeholder, one byte that halts at once (0xEF on mainnet,
-   0x01 on testnet: ADD on an empty stack) — an exceptional halt, all GAS consumed, no
+  "ADDR run as code: its genesis placeholder, one byte that halts at once (0xEF) — an exceptional halt, all GAS consumed, no
    output. Anything else there is not modelled: stop loudly."
   (fault-account! addr)
   (let ((code (code-of *current-world* addr)))
-    (unless (and (= (length code) 1) (member (aref code 0) '(#x01 #xef #xfe)))
+    (unless (and (= (length code) 1) (member (aref code 0) '(#xef #xfe)))
       (error "arc: ~40,'0x runs as code here, but its code is not the 1-byte genesis placeholder (~D bytes)"
              addr (length code))))
   (values gas #() nil))
