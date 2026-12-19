@@ -375,7 +375,8 @@
     (loop for l in layers when (ram-layer-p l) collect (list :layer (ram-layer-parent l) (ram-layer-block l))) ; @veil live-components/ram
     (mapcar (lambda (c) (subseq c 0 (1- (length c))))
             (append (mapcar #'eita.state.snapshot:component-of (remove-if-not #'eita.state.snapshot:snap-p (cons base layers))) ; @veil live-components/snaps
-                    (and *pending-root* (fifth *pending-root*)))) ; @veil live-components/pending
+                    (and *pending-root* (fifth *pending-root*)) ; @veil live-components/pending
+                    (cdr (known-frontier))))
     (and *compacting-base* (list (list :base (eita.state.snapshot:snap-block *compacting-base*))))
     (and *compactor-job* ; @veil live-components/job
          (ecase (first *compactor-job*)
@@ -482,10 +483,13 @@
            (horizon (- n (reorg-window))) ; @veil compaction-step!/horizon
            (fence (and pending-anchors (reduce #'min pending-anchors))))
       (let ((run (and (> (length disk) +max-layers+) ; @veil compaction-step!/minor-run
-                      (minor-run (loop for l in old
-                                       while (and (<= (eita.state.snapshot:snap-block l) horizon)
-                                                  (or (null fence) (<= (eita.state.snapshot:snap-block l) fence)))
-                                       collect l)))))
+                      (let ((eligible (loop for l in old
+                                            while (and (<= (eita.state.snapshot:snap-block l) horizon)
+                                                       (or (null fence) (<= (eita.state.snapshot:snap-block l) fence)))
+                                            collect l))
+                            (seed (car (known-frontier))))  ; never across the frontier's block
+                        (or (minor-run (remove-if (lambda (l) (and seed (> (eita.state.snapshot:snap-block l) seed))) eligible))
+                            (minor-run (remove-if-not (lambda (l) (and seed (> (eita.state.snapshot:snap-block l) seed))) eligible)))))))
         (cond
           ;; minor (size-tiered, `minor-run`): over +max-layers+ on disk, eight consecutive
           ;; layers of like size composed into one, never past a pending anchor or into the

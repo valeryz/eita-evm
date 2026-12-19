@@ -17,8 +17,6 @@ data/
 c/build/
 c/libeita.dylib
 c/libeita.so
-c/libkeccak_batch.dylib
-c/libkeccak_batch.so
 c/libeita_pq.dylib
 c/libeita_pq.so
 c/libeita_base.dylib
