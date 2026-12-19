@@ -251,15 +251,13 @@
                (when bad
                  (verifier-note!
                   (lambda ()
-                    (incf (getf *stats* :mismatches))
-                    (format t "~&MISMATCH blk=~D header: gasUsed ours ~D vs ~A~{ · ~A differs~}~%" n total-gas (blk-gas-used blk) bad)
                     (unless receipts
                       (let ((rs (ignore-errors (fetch-receipts n))))   ; a diagnosis only
                         (if rs
                             (receipt-table txs rs our-gas)
                             (format t "  (the block source has no receipts for this block: supply them to localise the tx)~%"))))
-                    (when full
-                      (error "block ~D does not reproduce its header (~{~A~^, ~} MISMATCH) — the state root would drift from here" n bad)))))
+                    (mismatch! "blk=~D header: gasUsed ours ~D vs ~A~{ · ~A differs~} — the state root would drift from here"
+                               n total-gas (blk-gas-used blk) bad))))
                (not (and bad full))))))))
 
 ;;; --- Reorgs ------------------------------------------------------------------------
@@ -363,9 +361,13 @@
 (defun replay-main (args)
   "ARGS: <block> [end-block | tip]. The chain module has set the chain settings, the
    block source (input/) and its hooks. An input outage past its bound exits
-   +exit-input-outage+ (the stream finalized on the way out): not a death to the supervisor."
+   +exit-input-outage+ (the stream finalized on the way out): not a death to the supervisor.
+   A gate's MISMATCH under full state exits +exit-mismatch+: a supervisor parks, not retries."
   (handler-bind ((input-outage (lambda (c) (format t "~&~A~%" c) (force-output)
-                                 (sb-ext:exit :code +exit-input-outage+))))
+                                 (sb-ext:exit :code +exit-input-outage+)))
+                 (gate-mismatch (lambda (c) (when *full-state*   ; nothing durable claims the block
+                                         (format t "~&halt (full state, exit ~D): ~A~%" +exit-mismatch+ c)
+                                         (force-output) (sb-ext:exit :code +exit-mismatch+)))))
     (replay-run args)))
 
 (defun replay-run (args)
