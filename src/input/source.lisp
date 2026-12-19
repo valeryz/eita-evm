@@ -136,12 +136,24 @@
 
 (defparameter *stats* (list :blocks 0 :txs 0 :deposits 0 :type4 0 :mismatches 0))
 
+;;; Every gate's miss (a receipt's, a header's) goes through MISMATCH!: counted, printed as a
+;;; MISMATCH line, then GATE-MISMATCH signalled. Whether the run may go on is replay-main's one
+;;; decision: under full state it exits +exit-mismatch+ (EX_DATAERR: the same input fails
+;;; the same way, so a supervisor stops rather than retries); unhandled, the run goes on.
+(defparameter +exit-mismatch+ 65 "EX_DATAERR: the replay's exit code after a gate's MISMATCH under full state.")
+(define-condition gate-mismatch (condition) ((text :initarg :text :reader mismatch-text))
+  (:report (lambda (c s) (write-string (mismatch-text c) s))))
+
+(defun mismatch! (fmt &rest args)
+  (let ((text (format nil "MISMATCH ~?" fmt args)))
+    (incf (getf *stats* :mismatches))
+    (format t "~&~A~%" text)
+    (signal 'gate-mismatch :text text)
+    nil))
+
 (defun gate (blk idx kind expected got)
-  (cond ((eql expected got) t)
-        (t (incf (getf *stats* :mismatches))
-           (format t "~&MISMATCH blk=~D tx=~D ~A expected=~A got=~A~%"
-                   blk idx kind expected got)
-           nil)))
+  (or (eql expected got)
+      (mismatch! "blk=~D tx=~D ~A expected=~A got=~A" blk idx kind expected got)))
 
 
 (defun parse-block-arg (s)

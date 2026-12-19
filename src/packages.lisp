@@ -167,7 +167,7 @@
   (:use #:cl #:cffi #:eita.native #:eita.core #:eita.evm #:eita.state)
   (:export
            #:*block-source* #:*cache-dir* #:*offline-misses* #:*rpc-calls* #:*rpc-url*
-           #:*stats* #:+exit-input-outage+ #:addr-hex #:blk-base-fee #:blk-blob-gas-used
+           #:*stats* #:+exit-input-outage+ #:+exit-mismatch+ #:addr-hex #:blk-base-fee #:blk-blob-gas-used
            #:blk-difficulty #:blk-excess-blob-gas #:blk-extra-data #:blk-gas-limit
            #:blk-gas-used #:blk-hash #:blk-header-hash #:blk-header-rlp #:blk-logs-bloom
            #:blk-miner #:blk-mix-hash #:blk-nonce #:blk-number #:blk-parent-beacon-root
@@ -179,7 +179,7 @@
            #:block-source-name #:block-source-prepare #:block-source-prestate
            #:decode-block-json #:default-block-source #:directory-block-source #:fetch-block
            #:fetch-block-hash #:fetch-receipts #:fetch-uncles #:fetch-verified-block #:gate
-           #:input-outage #:jnonnull #:make-block-source #:octets-int #:parse-block-arg
+           #:input-outage #:jnonnull #:make-block-source #:gate-mismatch #:mismatch! #:octets-int #:parse-block-arg
            #:source-call))
 
 (defpackage #:eita.chain
