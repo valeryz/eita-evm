@@ -91,10 +91,7 @@
     (ensure-recent-headers! n blk)
     (let ((bad (header-violation blk (first *recent-headers*) (el-fork))))
       (when bad
-        (incf (getf *stats* :mismatches))
-        (format t "~&MISMATCH blk=~D header: ~A (EELS validate_header) refuses it against block ~D~%" n bad (1- n))
-        (when *full-state*
-          (error "block ~D header fails validate_header (~A) — our header rule is wrong from here" n bad))))))
+        (mismatch! "blk=~D header: ~A (EELS validate_header) refuses it against block ~D — our header rule is wrong from here" n bad (1- n))))))
 
 (defun ethereum-pre-block-hook (dao-block)
   "The pre-block hook of a network whose DAO irregular state change is at DAO-BLOCK (NIL:
