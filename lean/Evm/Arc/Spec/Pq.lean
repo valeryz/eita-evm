@@ -1,8 +1,10 @@
 /-
   Evm.Arc.Spec.Pq — Arc's PQ precompile (0x1800…0004), clause by clause.
 
-  Source: arc-node 6e76402 crates/pq-precompile/src/lib.rs:86-163 (`run_pq_precompile`);
-  line refs below are that file. The precompile
+  Source: arc-node v0.9.0 crates/pq-precompile/src/lib.rs:122-200 (`run_pq_precompile`);
+  line refs below are that file. From Zero9 a wrong `vk` or `sig` length is an early-path
+  failure (L147-152, 200 gas, before the base charge); before it the same check comes after
+  the charges (L163-171), kept so historical gas does not change. The precompile
   verifies an SLH-DSA-SHA2-128s (FIPS 205) signature and returns an ABI-encoded
   bool; it is in the provider's lookup from genesis on mainnet (Zero6-gated).
 
@@ -72,40 +74,48 @@ structure PqView where
   keyParseOk : Bool
   sigParseOk : Bool
   isValid    : Bool     -- SLH-DSA-SHA2-128s verification (rust/pq → slh-dsa)
+  zero9      : Bool     -- ArcHardfork::Zero9 active (L147)
   deriving Repr
 
-/-- The precompile, clause by clause (L92-163).
+/-- `ensure_args_length_matches` (L100-108): the key length first, then the signature's. -/
+def lengthError (v : PqView) : Option String :=
+  if v.vkLenObs ≠ vkLen then some "Invalid verifying key length"
+  else if v.sigLenObs ≠ sigLen then some "Invalid signature length"
+  else none
 
-    Order is load-bearing twice over: the three early paths charge only the
-    200-gas penalty and must precede any base charge (so probing is not free
-    yet a short input does not burn 230 000), and the base + per-word charges
-    must precede the length checks (so a wrong-length key still pays for the
-    work the node did decoding it). -/
+/-- The precompile, clause by clause (L122-200).
+
+    Order is load-bearing: the early paths charge only the 200-gas penalty and precede any
+    base charge (so probing is not free yet a short input does not burn 230 000). The length
+    check is one of them from Zero9; before Zero9 it follows the base + per-word charges (so a
+    wrong-length key pays for the work the node did decoding it). -/
 def run (v : PqView) : Outcome :=
   let s0 : Nat × Nat := (0, v.gas)
   if v.inputLen < 4 then
-    earlyRevert s0 "Input too short"                      -- L96-98
+    earlyRevert s0 "Input too short"                      -- L130-132
   else if !v.selectorOk then
-    earlyRevert s0 "Invalid selector"                     -- L100-103
+    earlyRevert s0 "Invalid selector"                     -- L134-137
   else if !v.decodeOk then
-    earlyRevert s0 "Execution reverted"                   -- L105-108
+    earlyRevert s0 "Execution reverted"                   -- L141-145
   else
-    match step s0 verifyBaseGas with                      -- L110-112
+    match (if v.zero9 then lengthError v else none) with
+    | some msg => earlyRevert s0 msg                      -- L147-152 (Zero9)
+    | none =>
+    match step s0 verifyBaseGas with                      -- L154-156
     | none => .oog
     | some s1 =>
-      match step s1 (msgWordGas v.msgLen) with            -- L114-119
+      match step s1 (msgWordGas v.msgLen) with            -- L158-160
       | none => .oog
       | some s2 =>
-        if v.vkLenObs ≠ vkLen then
-          .revert s2.1 "Invalid verifying key length"     -- L121-127
-        else if v.sigLenObs ≠ sigLen then
-          .revert s2.1 "Invalid signature length"         -- L128-134
-        else if !v.keyParseOk then
-          .revert s2.1 "Failed to parse verifying key"    -- L136-145
+        match lengthError v with
+        | some msg => .revert s2.1 msg                    -- L163-171 (pre-Zero9 only)
+        | none =>
+        if !v.keyParseOk then
+          .revert s2.1 "Failed to parse verifying key"    -- L173-181
         else if !v.sigParseOk then
-          .revert s2.1 "Failed to parse signature"        -- L147-155
+          .revert s2.1 "Failed to parse signature"        -- L183-192
         else
-          .success s2.1 v.isValid                         -- L157-162
+          .success s2.1 v.isValid                         -- L194-199
 
 /-! ## The host's gas expression (emitted to `src/generated/host.lisp`) -/
 
@@ -126,7 +136,7 @@ cost is identical either way. -/
 def arcBlock21452605Tx17 : PqView :=
   { gas := 358134, inputLen := 8132, selectorOk := true, decodeOk := true,
     vkLenObs := 32, msgLen := 32, sigLenObs := 7856,
-    keyParseOk := true, sigParseOk := true, isValid := true }
+    keyParseOk := true, sigParseOk := true, isValid := true, zero9 := false }
 
 example : run arcBlock21452605Tx17 = .success 230006 true := by decide
 example : verifyGas.eval (mkEnv [("msg-words", 1)]) = 230006 := by decide
@@ -154,7 +164,7 @@ example : run { arcBlock21452605Tx17 with decodeOk := false } = .revert 200 "Exe
 /-- …and if even the penalty does not fit, it is a halt. -/
 example : run { arcBlock21452605Tx17 with inputLen := 3, gas := 199 } = .oog := by decide
 
-/-- The length reverts come AFTER the work is charged, and are distinguishable. -/
+/-- Before Zero9 the length reverts come AFTER the work is charged, and are distinguishable. -/
 example : run { arcBlock21452605Tx17 with vkLenObs := 31 }
         = .revert 230006 "Invalid verifying key length" := by decide
 example : run { arcBlock21452605Tx17 with sigLenObs := 7855 }
@@ -164,36 +174,55 @@ example : run { arcBlock21452605Tx17 with keyParseOk := false }
 example : run { arcBlock21452605Tx17 with sigParseOk := false }
         = .revert 230006 "Failed to parse signature" := by decide
 
+/-- From Zero9 they are early reverts: 200 gas, before the base, whatever the message length
+    (`vk_wrong_length_reverts_at_early_penalty_from_zero9`,
+    `wrong_length_with_large_message_skips_message_gas_from_zero9`). -/
+example : run { arcBlock21452605Tx17 with zero9 := true, vkLenObs := 31, msgLen := 65536 }
+        = .revert 200 "Invalid verifying key length" := by decide
+example : run { arcBlock21452605Tx17 with zero9 := true, sigLenObs := 7855 }
+        = .revert 200 "Invalid signature length" := by decide
+example : run { arcBlock21452605Tx17 with zero9 := true, vkLenObs := 31, sigLenObs := 7855 }
+        = .revert 200 "Invalid verifying key length" := by decide
+/-- `wrong_length_below_base_gas_reverts_only_from_zero9` and
+    `wrong_length_below_early_penalty_halts_from_zero9`. -/
+example : run { arcBlock21452605Tx17 with gas := 1000, vkLenObs := 31 } = .oog := by decide
+example : run { arcBlock21452605Tx17 with gas := 1000, vkLenObs := 31, zero9 := true }
+        = .revert 200 "Invalid verifying key length" := by decide
+example : run { arcBlock21452605Tx17 with gas := 199, vkLenObs := 31, zero9 := true } = .oog := by decide
+example : run { arcBlock21452605Tx17 with zero9 := true } = .success 230006 true := by decide
+
 /-- Gas of an outcome, `none` for a halt (which consumes the whole pool). -/
 def gasOf : Outcome → Option Nat
   | .success g _ => some g
   | .revert  g _ => some g
   | .oog         => none
 
-/-- Charging order, as a theorem rather than a comment: once the three early
-    paths are past and the pool covers base + words, the gas used is exactly
-    base + words on EVERY remaining path — independent of the observed lengths,
-    of the parse results, and of the verdict. A regression that moved a length
-    check above the base charge, or made the verdict cost anything, breaks
-    this. -/
+/-- Charging order, as a theorem rather than a comment: before Zero9, once the three early
+    paths are past and the pool covers base + words, the gas used is exactly base + words on
+    EVERY remaining path — independent of the observed lengths, of the parse results, and of
+    the verdict. A regression that moved a length check above the base charge before Zero9,
+    or made the verdict cost anything, breaks this. -/
 theorem gas_is_base_plus_words (v : PqView)
     (h4 : 4 ≤ v.inputLen) (hs : v.selectorOk = true) (hd : v.decodeOk = true)
-    (hg : verifyBaseGas + msgWordGas v.msgLen ≤ v.gas) :
+    (hz : v.zero9 = false) (hg : verifyBaseGas + msgWordGas v.msgLen ≤ v.gas) :
     gasOf (run v) = some (verifyBaseGas + msgWordGas v.msgLen) := by
-  unfold run
-  simp only [hs, hd, Bool.not_true]
-  rw [ite_eq_right (show ¬ v.inputLen < 4 by omega)]
+  have h4' : ¬ v.inputLen < 4 := by omega
   have hb : verifyBaseGas ≤ v.gas := by omega
   have hw : msgWordGas v.msgLen ≤ v.gas - verifyBaseGas := by omega
-  unfold step
-  simp only [hb, hw, ite_true, Nat.zero_add]
-  -- Every remaining branch carries the SAME gas, so take them one by one.
-  by_cases h1 : v.vkLenObs = vkLen
-  · by_cases h2 : v.sigLenObs = sigLen
-    · cases hk : v.keyParseOk
-      · simp [h1, h2, gasOf]
-      · cases v.sigParseOk <;> simp [h1, h2, gasOf]
-    · simp [h1, h2, gasOf]
-  · simp [h1, gasOf]
+  unfold run
+  simp only [h4', hs, hd, hz, Bool.not_true, Bool.false_eq_true, ite_false, step, hb, hw,
+    ite_true, Nat.zero_add]
+  cases lengthError v
+  · cases v.keyParseOk <;> cases v.sigParseOk <;> simp [gasOf]
+  · simp [gasOf]
+
+/-- Zero9 changes only calls with a wrong length (`zero9_changes_only_wrong_length_calls`,
+    L731-760): with both lengths right the outcome is the same on either side of the fork. -/
+theorem zero9_changes_only_wrong_length (v : PqView) (hl : lengthError v = none) :
+    run { v with zero9 := true } = run { v with zero9 := false } := by
+  have h1 : lengthError { v with zero9 := true } = none := hl
+  have h0 : lengthError { v with zero9 := false } = none := hl
+  unfold run
+  simp only [h1, h0, ite_true, Bool.false_eq_true, ite_false]
 
 end Evm.Arc.Spec.Pq

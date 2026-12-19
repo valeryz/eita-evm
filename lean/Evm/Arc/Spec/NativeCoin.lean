@@ -682,7 +682,7 @@ and later CALLs then observe (this is where the residual −2500 / −2000 delta
 from before the host modelled them):
 
 * before execution (`txPrewarmSlots`): a read of the blocklist slot of `tx.from`, and of
-  `tx.to` when the tx carries value. It warms NativeCoinControl 0x1800…0001 (account)
+  `tx.to` when the tx carries value (from Zero9 also a creation's deploy address). It warms NativeCoinControl 0x1800…0001 (account)
   and those slots.
 * the frame check (`runFrameInitCheck`): every value-bearing CALL/CREATE frame-init reads
   both parties' blocklist slots the same way. From Zero7 its destructed-target probe warms
@@ -693,10 +693,25 @@ Host seam: `arc-tx-prewarm!` / `arc-value-transfer-prewarm!` (src/chains/arc-pre
 That frame-init also reverts value moves to the zero address or a selfdestructed target:
 `runFrameInitCheck` (above) models it. -/
 
-/-- Keys warmed before a tx executes.
-    Source: arc-node 6e76402 crates/evm/src/handler.rs:153-178. -/
-def txPrewarmSlots (txFrom : Nat) (txTo : Option Nat) (txValue : Nat) : List Nat :=
-  [txFrom] ++ (match txTo with | some t => if txValue ≠ 0 then [t] else [] | none => [])
+/-- Keys warmed before a tx executes: the sender's, then a value-bearing tx's recipient's —
+    from Zero9 a creation's too, its recipient being the address it deploys to
+    (`caller.create(nonce)`). A hit on either makes the tx invalid, so no block holds one.
+    Source: arc-node v0.9.0 crates/evm/src/handler.rs:162-192 (`check_blocklist`). -/
+def txPrewarmSlots (zero9 : Bool) (txFrom : Nat) (txTo : Option Nat) (createAddr txValue : Nat) :
+    List Nat :=
+  [txFrom] ++ (if txValue = 0 then [] else
+    match txTo with | some t => [t] | none => if zero9 then [createAddr] else [])
+
+/-- Zero9's gas effect is none: the one key it adds is the deploy address's, which the top
+    frame's own check (`runFrameInitCheck`, a value-bearing CREATE) reads unmetered in the
+    same tx scope before the init code runs any metered access. What changes is validity:
+    a blocklisted deploy address was refused at frame init (`topCreateVetoKeepsNonce`), and
+    from Zero9 the tx is invalid instead. -/
+theorem txPrewarmSlots_zero9_adds_only_deploy (f c v : Nat) (to : Option Nat) :
+    ∀ x ∈ txPrewarmSlots true f to c v, x ∈ txPrewarmSlots false f to c v ∨ x = c := by
+  intro x hx
+  unfold txPrewarmSlots at *
+  by_cases hv : v = 0 <;> cases to <;> simp_all
 
 /-! ## Emitted success-path gas (host.lisp `spec-arc-*`)
 

@@ -23,6 +23,7 @@ from, or tests against the following works. Their licenses apply to those parts.
 | OpenSSL `libcrypto` | MODEXP bignums, P256VERIFY (EIP-7951 / RIP-7212) | Apache-2.0 |
 | zlib | reading gzip'd block and fixture files | zlib |
 | [slh-dsa](https://github.com/RustCrypto/signatures) (Rust crate, via `rust/pq`) | Arc's post-quantum precompile (FIPS 205) | Apache-2.0 OR MIT |
+| [ed25519-consensus](https://github.com/penumbra-zone/ed25519-consensus), [curve25519-dalek-ng](https://github.com/zkcrypto/curve25519-dalek-ng) (Rust crates, via `rust/pq`) | Arc's Ed25519 precompile (ZIP-215); `rust/pq`'s `check_consensus_key` is ported from arc-node's `crates/shared/src/consensus_key.rs` (Apache-2.0, Circle Internet Group) | MIT OR Apache-2.0; BSD-3-Clause |
 
 ## Lean dependencies (fetched by Lake, `lean/lake-manifest.json`)
 

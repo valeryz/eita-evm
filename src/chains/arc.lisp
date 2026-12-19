@@ -40,6 +40,10 @@
 (defconstant +arc-zero7-ts-testnet+ 1781791200)
 (defconstant +arc-zero7-ts-mainnet+ 1789052400)
 (defconstant +arc-zero8-ts-mainnet+ 1789052400)
+;; Zero9 (arc-node v0.9.0 crates/execution-config/src/hardforks.rs:426-427): the Ed25519
+;; precompile, PQ's early length check, a value-bearing creation's blocklist check.
+(defconstant +arc-zero9-ts-testnet+ 1796655600)
+(defconstant +arc-zero9-ts-mainnet+ 1797346800)   ; block 36 507 326
 
 (defun arc-fee-settlement (from coinbase egp base-fee gas-used tx receipt)
   "Arc fee routing: the WHOLE fee to the coinbase — Arc does not burn the base fee, so the
@@ -104,7 +108,8 @@
   (let ((mainnet (= +arc-chain-id+ 5042)))
     (setf *arc-zero8* (>= ts (if mainnet +arc-zero8-ts-mainnet+ +arc-zero8-ts-testnet+))
           *arc-zero6* (or mainnet (>= ts +arc-zero6-ts-testnet+))
-          *arc-zero7* (>= ts (if mainnet +arc-zero7-ts-mainnet+ +arc-zero7-ts-testnet+))))
+          *arc-zero7* (>= ts (if mainnet +arc-zero7-ts-mainnet+ +arc-zero7-ts-testnet+))
+          *arc-zero9* (>= ts (if mainnet +arc-zero9-ts-mainnet+ +arc-zero9-ts-testnet+))))
   (unless *arc-zero6*
     (error "block ~D (ts ~D) is pre-Zero6: its precompile gas rules are not in the spec — not reproducible (testnet Zero6 = ts ~D)" n ts +arc-zero6-ts-testnet+)))
 
@@ -124,13 +129,13 @@
                             (if (and d (plusp (length d)))
                                 (if (char= (char d (1- (length d))) #\/) d (concatenate 'string d "/"))
                                 (if mainnet "lean/external/arc-mainnet-cache/" "lean/external/arc-cache/"))))
-     :block-setup #'arc-block-setup               ; Osaka table + Zero6/7/8 by timestamp
+     :block-setup #'arc-block-setup               ; Osaka table + Zero6..9 by timestamp
      :pre-block #'arc-pre-block!                  ; EIP-2935 only (no EIP-4788)
      :post-block #'arc-post-block!                ; SystemAccounting storeGasValues
      :system-rule #'arc-system-rule               ; BlockSystem.systemRule: target warm, GASPRICE 0
      :tx-prewarm #'arc-tx-prewarm!                ; NativeCoin.txPrewarmSlots: unmetered warming
      :fee #'arc-fee-settlement                    ; whole fee to the coinbase, no burn
-     :precompile-p #'arc-precompile-p             ; 0x1800… native USDC, PQ, CallFrom (Zero7+)
+     :precompile-p #'arc-precompile-p             ; 0x1800… native USDC, PQ, CallFrom (Zero7+), Ed25519 (Zero9+)
      :precompile-run #'arc-precompile-run
      :frame-init #'arc-value-transfer-prewarm!    ; zero-address / blocklist / destructed reverts
      :frame-init-log #'arc-value-transfer-log!    ; EIP-7708 transfer logs

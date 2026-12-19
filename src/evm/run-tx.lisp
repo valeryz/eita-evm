@@ -66,11 +66,8 @@
     (when (and receipt (getf receipt :effective-gas-price))
       (gate blk idx "effectiveGasPrice" (getf receipt :effective-gas-price) egp))
     (reset-tx-state gas-limit)
-    ;; A chain's pre-execution warming (Arc: blocklist slots) — the creation's address is
-    ;; derived here for it only.
-    (when *chain-tx-prewarm-hook*
-      (funcall *chain-tx-prewarm-hook* from (or to (derive-create-address from (nonce-of *current-world* from)))
-               value))
+    ;; A chain's pre-execution warming (Arc: blocklist slots); TO is NIL for a creation.
+    (when *chain-tx-prewarm-hook* (funcall *chain-tx-prewarm-hook* from to value))
     ;; The tx's effect up to the end of its message (Evm.CL.EffectTx): the validation, the
     ;; upfront charge (the gas, EIP-4844's blob fee, the chain's extra — OP's L1 fee), the
     ;; accessed sets, EIP-7702's authorizations and delegation, the message. A tx it

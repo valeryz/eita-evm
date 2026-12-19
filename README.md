@@ -165,7 +165,7 @@ Prerequisites:
   digest in `ocicl.csv`; `build.sh` installs exactly those.
 - **C libraries**: libsecp256k1, OpenSSL (libcrypto), zlib, and
   [mcl](https://github.com/herumi/mcl) built with `MCL_FP_BIT=384`.
-- **Rust** (cargo) for `rust/pq`, the SLH-DSA shim for Arc's post-quantum precompile, and
+- **Rust** (cargo) for `rust/pq`, the shim for Arc's post-quantum and Ed25519 precompiles, and
   `rust/base`, the shim over Base's native precompiles (base/base, fetched by cargo).
 - `vendor/blst` is a git submodule: clone with `--recurse-submodules`.
 

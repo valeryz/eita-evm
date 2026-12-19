@@ -8,6 +8,7 @@ import Evm.CL.GasEmitLondon  -- emitted EIP-1559 next base fee = the London spec
 import Evm.CL.HeaderEmit  -- emitted validate_header = the fork-typed spec, proved; same
 import Evm.Arc.Spec.NativeCoin
 import Evm.Arc.Spec.Pq
+import Evm.Arc.Spec.Ed25519
 import Evm.Arc.Spec.BlockSystem
 import Evm.CL.ForkEmit
 import Evm.Optimism.Replay.Emit  -- the OP-Stack fork table, L1 fee, operator fee, failed deposit; proved there
@@ -215,6 +216,10 @@ def main : IO Unit := do
     , ("spec-arc-pq-msg-word-gas",     "()",          Evm.Arc.Spec.Pq.gasPerMsgWordExpr)
     , ("spec-arc-pq-vk-len",           "()",          Evm.Arc.Spec.Pq.vkLenExpr)
     , ("spec-arc-pq-sig-len",          "()",          Evm.Arc.Spec.Pq.sigLenExpr)
+      -- Arc Ed25519 precompile 0x1800…0006, from Zero9 (Evm.Arc.Spec.Ed25519).
+    , ("spec-arc-ed25519-verify-gas",  "(msg-words)", Evm.Arc.Spec.Ed25519.verifyGas)
+    , ("spec-arc-ed25519-vk-len",      "()",          Evm.Arc.Spec.Ed25519.vkLenExpr)
+    , ("spec-arc-ed25519-sig-len",     "()",          Evm.Arc.Spec.Ed25519.sigLenExpr)
       -- OP Stack (Evm.Optimism.Replay.Emit: each proved equal to its spec function there)
     , ("spec-op-base-fork-ord",        "(ts)",        Evm.Optimism.Replay.Emit.baseForkOrdExpr)
     , ("spec-op-eth-analog-ord",       "(op-fork)",   Evm.Optimism.Replay.Emit.ethAnalogOrdExpr)

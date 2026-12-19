@@ -9,6 +9,11 @@
 # that class of divergence unrepresentable rather than tested-for.
 #
 # Version is pinned to arc-node's Cargo.lock (slh-dsa 0.2.0-rc.5).
+#
+# Arc's Ed25519 precompile (0x1800…0006, from Zero9) is here too, for the same reason: its
+# verdict costs the same gas either way, so it links the crates arc-node v0.9.0 pins —
+# ed25519-consensus 2.1.0 (ZIP-215) and curve25519-dalek-ng 4.1.1 (the key admission) —
+# with the features its workspace Cargo.toml (L122, L128) sets.
 [package]
 name = "eita-pq"
 version = "0.1.0"
@@ -21,6 +26,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 slh-dsa = "=0.2.0-rc.5"
+ed25519-consensus = { version = "=2.1.0", default-features = false }
+curve25519-dalek-ng = { version = "=4.1.1", default-features = false, features = ["u64_backend"] }
 
 [profile.release]
 opt-level = 3

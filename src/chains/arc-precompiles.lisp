@@ -18,7 +18,7 @@
 ;;;; burns all forwarded gas. Arc's client intercepts these addresses (CallFrom
 ;;;; only as the target of a CALL or STATICCALL: arc-call-from-intercepts-p).
 ;;;; SystemAccounting 0x1800…0002's user calls: arc-get-gas-values / arc-store-gas-values-call.
-;;;; PQ 0x1800…0004: see arc-pq-verify.
+;;;; PQ 0x1800…0004: see arc-pq-verify. Ed25519 0x1800…0006 (Zero9+): see arc-ed25519-verify.
 ;;;; 0x1800…0003 CallFrom (subcall precompile) IS ported: see arc-call-from.
 
 (in-package #:eita.chain.arc)
@@ -55,6 +55,10 @@
   "ArcHardfork::Zero8 active for the current block (by timestamp; hardforks.rs:410-411).
    Pre-Zero8 a transfer that would drain `from` to an empty account reverts (+2900);
    Zero8 also adds the +200 penalty to delegatecall rejections.")
+(defparameter *arc-zero9* nil
+  "ArcHardfork::Zero9 active for the current block (by timestamp; v0.9.0 hardforks.rs:426-427):
+   the Ed25519 precompile at 0x1800…0006, PQ's length check as an early revert, and a
+   value-bearing creation's deploy address in the tx's blocklist check.")
 
 ;;; --- ABI helpers -----------------------------------------------------------
 
@@ -599,12 +603,17 @@
 ;;; `true`, at identical cost.
 
 (defconstant +arc-pq-selector+ #xbf4db8ba)  ; verifySlhDsaSha2128s(bytes,bytes,bytes)
+(defconstant +arc-ed25519+ #x1800000000000000000000000000000000000006)
+(defconstant +arc-ed25519-selector+ #x17046c15)  ; verifyEd25519(bytes,bytes,bytes)
 
 (defcfun ("eita_slhdsa_sha2_128s_verify" %arc-slhdsa-verify) :int
   (vk :pointer) (vk-len :uint64) (msg :pointer) (msg-len :uint64)
   (sig :pointer) (sig-len :uint64))
 
 (defcfun ("eita_slhdsa_sha2_128s_selftest" %arc-slhdsa-selftest) :int)
+
+(defcfun ("eita_ed25519_verify" %arc-ed25519-verify) :int
+  (vk :pointer) (msg :pointer) (msg-len :uint64) (sig :pointer))
 
 (defstartup *arc-pq-lib* nil "T once libeita_pq is open and its self-test passed (in this process).")
 
@@ -623,9 +632,10 @@
                 7856-byte signature must parse and shorter ones must not"))
       (setf *arc-pq-lib* t))))
 
-(defun arc-pq-decode (input-ptr input-len)
-  "Strict ABI decode of `(bytes vk, bytes message, bytes sig)` — alloy's
-   `abi_decode_raw_validate` (lib.rs:106). Returns six values: the BYTE OFFSET
+(defun arc-bytes3-decode (input-ptr input-len)
+  "Strict ABI decode of `(bytes vk, bytes message, bytes sig)` — PQ's and Ed25519's
+   `abi_decode_raw_borrowed` (arc-node v0.9.0 crates/shared/src/precompile.rs:184-192, which
+   accepts what alloy's `abi_decode_raw_validate` does). Returns six values: the BYTE OFFSET
    into the input buffer and the length of each argument, or NIL on a decode
    failure. Offsets, not copies: the bytes are handed to the verifier straight
    out of the frame's input buffer.
@@ -636,7 +646,7 @@
    up as a 200-gas early revert where the chain charged 230 000+ (or the reverse)
    — i.e. as a header gas mismatch, not as a silent divergence."
   (let ((body (- input-len 4)))
-    (when (< body 96) (return-from arc-pq-decode nil))
+    (when (< body 96) (return-from arc-bytes3-decode nil))
     (flet ((word (off)                                  ; absolute offset
              (loop with v = 0 for k below 32
                    do (setf v (logior (ash v 8) (mem-aref input-ptr :uint8 (+ off k))))
@@ -647,19 +657,19 @@
       (let ((offs '()))
         (dotimes (i 3)
           (let ((o (word (+ 4 (* 32 i)))))
-            (when (or (>= o body) (>= o (ash 1 32))) (return-from arc-pq-decode nil))
+            (when (or (>= o body) (>= o (ash 1 32))) (return-from arc-bytes3-decode nil))
             (push o offs)))
         (setf offs (nreverse offs))
         (let ((out '()))
           (dolist (o offs)
             (let ((head (+ 4 o)))
-              (when (> (+ head 32) input-len) (return-from arc-pq-decode nil))
+              (when (> (+ head 32) input-len) (return-from arc-bytes3-decode nil))
               (let ((n (word head)))
-                (when (>= n (ash 1 32)) (return-from arc-pq-decode nil))
+                (when (>= n (ash 1 32)) (return-from arc-bytes3-decode nil))
                 (let ((data (+ head 32)))
                   (when (> (+ data (* 32 (ceiling n 32))) input-len)
-                    (return-from arc-pq-decode nil))
-                  (unless (padding-zero-p data n) (return-from arc-pq-decode nil))
+                    (return-from arc-bytes3-decode nil))
+                  (unless (padding-zero-p data n) (return-from arc-bytes3-decode nil))
                   (push (cons data n) out)))))
           (setf out (nreverse out))
           (values (car (first out)) (cdr (first out))
@@ -667,17 +677,21 @@
                   (car (third out)) (cdr (third out))))))))
 
 (defun arc-pq-verify (input-ptr input-len gas)
-  "PQSignatureVerifier.verifySlhDsaSha2128s — pq-precompile/src/lib.rs:92-163,
+  "PQSignatureVerifier.verifySlhDsaSha2128s — arc-node v0.9.0 pq-precompile/src/lib.rs:122-200,
    in the spec's step order (Evm.Arc.Spec.Pq.run)."
   (arc-with-meter (used remaining gas)
     (multiple-value-bind (vk-off vk-len msg-off msg-len sig-off sig-len)
-        (arc-pq-decode input-ptr input-len)
-      (unless vk-off (early "Execution reverted"))           ; L105-108
-      (charge (spec-arc-pq-base-gas))                        ; L110-112
-      (charge (* (spec-arc-pq-msg-word-gas) (ceiling msg-len 32)))  ; L114-119
-      ;; Two SEPARATE typed reverts, both after the work is charged (L121-134).
-      (unless (= vk-len  (spec-arc-pq-vk-len))  (revert "Invalid verifying key length"))
-      (unless (= sig-len (spec-arc-pq-sig-len)) (revert "Invalid signature length"))
+        (arc-bytes3-decode input-ptr input-len)
+      (unless vk-off (early "Execution reverted"))           ; L141-145
+      ;; Two SEPARATE typed reverts (Pq.lengthError): from Zero9 early, for 200 (L147-152);
+      ;; before it after the work is charged (L163-171).
+      (flet ((lengths (fail)
+               (unless (= vk-len  (spec-arc-pq-vk-len))  (funcall fail "Invalid verifying key length"))
+               (unless (= sig-len (spec-arc-pq-sig-len)) (funcall fail "Invalid signature length"))))
+        (when *arc-zero9* (lengths #'early))
+        (charge (spec-arc-pq-base-gas))                      ; L154-156
+        (charge (* (spec-arc-pq-msg-word-gas) (ceiling msg-len 32)))  ; L158-160
+        (lengths #'revert))
       ;; Cross-check the accumulated gas against the emitted total formula — the
       ;; two derived forms must agree on every success path.
       (let ((total (spec-arc-pq-verify-gas (ceiling msg-len 32))))
@@ -692,11 +706,39 @@
           (format *error-output* "~&[arc-pre] verifySlhDsaSha2128s msg-len=~D rc=~D used=~D~%"
                   msg-len rc used))
         (case rc
-          (-1 (revert "Failed to parse verifying key"))       ; L136-145
-          (-2 (revert "Failed to parse signature"))           ; L147-155
+          (-1 (revert "Failed to parse verifying key"))       ; L173-181
+          (-2 (revert "Failed to parse signature"))           ; L183-192
           (-3 (error "arc PQ verifier got a null pointer (vk-off ~D msg-off ~D sig-off ~D)"
                      vk-off msg-off sig-off))
-          (t (values used (arc-abi-bool (= rc 1)) t)))))))    ; L157-162
+          (t (values used (arc-abi-bool (= rc 1)) t)))))))    ; L194-199
+
+;;; --- Ed25519 precompile 0x1800…0006 (Zero9+) ------------------------------------
+;;; Spec: lean/Evm/Arc/Spec/Ed25519.lean. Gas is 25000 + 22 per started 32-byte message word
+;;; once the lengths pass, whatever the key or the verdict, so — as for PQ — both verdicts come
+;;; from the crates arc-node links (rust/pq: ed25519-consensus, curve25519-dalek-ng).
+
+(defun arc-ed25519-verify (input-ptr input-len gas)
+  "IEd25519.verifyEd25519 — arc-node v0.9.0 crates/precompiles/src/ed25519.rs:122-156, in
+   the spec's step order (Evm.Arc.Spec.Ed25519.run). Both lengths are early reverts, before
+   the verification charge."
+  (arc-with-meter (used remaining gas)
+    (multiple-value-bind (vk-off vk-len msg-off msg-len sig-off sig-len)
+        (arc-bytes3-decode input-ptr input-len)
+      (unless vk-off (early "Execution reverted"))                                  ; L129-132
+      (unless (= vk-len (spec-arc-ed25519-vk-len)) (early "Invalid verifying key length")) ; L136-137
+      (unless (= sig-len (spec-arc-ed25519-sig-len)) (early "Invalid signature length"))  ; L138-139
+      (charge (spec-arc-ed25519-verify-gas (ceiling msg-len 32)))                   ; L141
+      (arc-pq-ensure-lib!)
+      (case (%arc-ed25519-verify (inc-pointer input-ptr vk-off) (inc-pointer input-ptr msg-off)
+                                 msg-len (inc-pointer input-ptr sig-off))
+        (-1 (revert "Invalid verifying key"))                                       ; L92-99, L145
+        (-2 (revert "Non-canonical verifying key"))
+        (-3 (revert "Small-order verifying key"))
+        (-4 (revert "Mixed-order verifying key"))
+        (0 (values used (arc-abi-bool nil) t))                                      ; L150-155
+        (1 (values used (arc-abi-bool t) t))
+        (t (error "arc Ed25519 verifier got a null pointer (vk-off ~D msg-off ~D sig-off ~D)"
+                  vk-off msg-off sig-off))))))
 
 (defun arc-precompile-run (addr kind caller input-ptr input-len gas is-static value)
   "Chain-precompile hook entry: dispatch by address + selector (macros.rs:95-135).
@@ -733,6 +775,10 @@
          (if (= sel +arc-pq-selector+)
              (arc-pq-verify input-ptr input-len gas)
              (early "Invalid selector")))
+        ((= addr +arc-ed25519+)                                       ; ed25519.rs:109-120
+         (if (= sel +arc-ed25519-selector+)
+             (arc-ed25519-verify input-ptr input-len gas)
+             (early "Invalid selector")))
         (t (error "arc precompile ~40,'0x is not one of Arc's" addr))))))
 
 (defun arc-precompile-p (addr)
@@ -742,11 +788,13 @@
    the genesis 1-byte placeholder 0x01, so a call runs that code and halts exceptionally,
    burning the whole forwarded pool (Arc block 12998407: a Multicall3From batch whose first
    callFrom consumes all 265511 forwarded gas and reverts the batch; executing the
-   precompile there instead comes out 142225 gas short)."
+   precompile there instead comes out 142225 gas short). Ed25519 likewise only from Zero9
+   (precompile_provider.rs:71-73); before it its 0xEF placeholder halts the call."
   (or (and (>= addr #x1800000000000000000000000000000000000000)
            (<= addr #x1800000000000000000000000000000000000002))
       (= addr +arc-pq+)
-      (and *arc-zero7* (= addr +arc-call-from+))))
+      (and *arc-zero7* (= addr +arc-call-from+))
+      (and *arc-zero9* (= addr +arc-ed25519+))))
 
 ;;; --- Unmetered pre-execution / frame-init warming --------------------------------
 ;;; Evm.Arc.Spec.NativeCoin.txPrewarmSlots: before execution the client reads the
@@ -763,11 +811,18 @@
 ;;; apply-tx (Arc block 21 418 236 exercises the top-level case).
 (defun arc-tx-prewarm! (from to value)
   "Evm.Arc.Spec.NativeCoin.txPrewarmSlots: warm NativeCoinControl + the sender's
-   blocklist slot, and the recipient's when the tx carries value."
+   blocklist slot, and the recipient's when the tx carries value. TO is NIL for a creation:
+   from Zero9 its deploy address is that recipient (handler.rs:162-192), and a blocklisted
+   one makes the tx invalid."
   (access-addr! +arc-native-coin-control+)
   (access-slot! +arc-native-coin-control+ (arc-blocklist-slot from))
-  (when (and to (plusp value))
-    (access-slot! +arc-native-coin-control+ (arc-blocklist-slot to))))
+  (when (plusp value)
+    (cond (to (access-slot! +arc-native-coin-control+ (arc-blocklist-slot to)))
+          (*arc-zero9*
+           (let ((deploy (derive-create-address from (nonce-of *current-world* from))))
+             (when (arc-blocklisted-unmetered-p deploy)
+               (invalid! "blocked address" "a value-bearing creation deploys to blocklisted ~40,'0x"
+                         deploy)))))))
 
 (defun arc-blocklisted-unmetered-p (acct)
   "An UNMETERED read of ACCT's blocklist slot (Evm.CL.FrameHook.arcRead): it still warms

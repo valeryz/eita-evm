@@ -74,6 +74,7 @@
            #:spec-arc-is-blocklisted-gas #:spec-arc-native-transfer-gas
            #:spec-arc-next-base-fee #:spec-arc-pq-base-gas #:spec-arc-pq-msg-word-gas
            #:spec-arc-pq-sig-len #:spec-arc-pq-verify-gas #:spec-arc-pq-vk-len
+           #:spec-arc-ed25519-verify-gas #:spec-arc-ed25519-vk-len #:spec-arc-ed25519-sig-len
            #:spec-arc-precompile-sstore-gas #:spec-arc-slot-read-gas
            #:spec-arc-smoothed-gas-used #:spec-arc-subcall-dispatch-cost
            #:spec-arc-transfer-log-gas #:spec-arc-write-gas #:spec-arc-write-probe-gas
