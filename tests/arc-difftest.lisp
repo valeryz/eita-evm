@@ -85,11 +85,10 @@
                       (bad "~(~40,'0x~)[~A] nonzero, expected 0" a k))))))))
       (nreverse bad))))
 
-(let ((spec eita.chain::*chain-spec*) (net *arc-net*) (id +arc-chain-id+))
+(let ((spec eita.chain::*chain-spec*))
   (unwind-protect
        (progn
-         (install-chain-spec! (arc-chain-spec "mainnet"))
-         (setf *arc-net* "mainnet" +arc-chain-id+ 5042)
+         (install-chain-spec! (arc-chain-spec))
          (dolist (sc (jsown:parse (alexandria:read-file-into-string
                                    (merge-pathnames "data/arc-difftest.json" *load-truename*))))
            (let ((bad (handler-case (dt-run sc)
@@ -98,7 +97,6 @@
                  (progn (incf *dt-fails*)
                         (format t "  FAIL  [~A] ~A~%~{        ~A~%~}" (dt-val sc "fork") (dt-val sc "name") bad))
                  (format t "  ok    [~A] ~A~%" (dt-val sc "fork") (dt-val sc "name"))))))
-    (setf *arc-net* net +arc-chain-id+ id)
     (install-chain-spec! (or spec (eita.chain::make-chain-spec)))
     (setf eita.chain::*chain-spec* spec)))
 

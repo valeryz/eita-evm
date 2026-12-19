@@ -20,7 +20,7 @@ extension points.
 | `src/chains/replay.lisp` | `eita:replay` / `eita replay`: a chain by name, its run settings, the driver |
 
 Chain modules (system `eita/chains`): `src/chains/arc.lisp` + `arc-precompiles.lisp` (Arc:
-`arc-mainnet`, `arc-testnet`), `src/chains/op.lisp` (OP-Stack: `base`, `opt`, `world`),
+`arc`, alias `arc-mainnet`), `src/chains/op.lisp` (OP-Stack: `base`, `opt`, `world`),
 `src/chains/ethereum.lisp` (Ethereum, every fork: mainnet `ethereum`, the Hoodi testnet
 `hoodi` and a `devnet` from its genesis.json, which differ only in data — chain id, genesis,
 the Lean fork schedule, the DAO block;

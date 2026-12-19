@@ -1,4 +1,4 @@
-;;;; chains/arc.lisp — Circle Arc (testnet) replay with lazy RPC-backed state.
+;;;; chains/arc.lisp — Circle Arc (mainnet) replay with lazy RPC-backed state.
 ;;;;
 ;;;; Arc is Circle's EVM L1 (Malachite BFT, USDC-native-gas, EVM = Osaka +
 ;;;; EIP-7708). It is NOT OP-Stack, so this driver reuses chains/op.lisp's
@@ -17,8 +17,8 @@
 ;;;; block loop). Transaction settlement (refund cap, EIP-7623 calldata floor) is the
 ;;;; generic src/evm/run-tx.lisp over the Lean-emitted spec-tx-gas-used.
 ;;;;
-;;;; Run: eita replay --chain arc-mainnet|arc-testnet --from N [--to M | --to tip] …
-;;;;   (Arc testnet RPC is public: default https://rpc.testnet.arc.io, override
+;;;; Run: eita replay --chain arc --from N [--to M | --to tip] …
+;;;;   (Arc's RPC is public: default https://rpc.mainnet.arc.io, override
 ;;;;    with ARC_RPC_URL. EITA_OBSERVER=<file>
 ;;;;    installs an observer — see src/evm/ "Observation seam".)
 
@@ -27,22 +27,15 @@
 ;; (src/evm/) underneath — chain-neutral; nothing OP-Stack is loaded.
 (in-package #:eita.chain.arc)
 
-(defstartup *arc-net* (or (sb-ext:posix-getenv "ARC_CHAIN") "testnet")
-  "testnet (5042002, rpc.testnet.arc.io) or mainnet (5042, rpc.mainnet.arc.io).")
-(defun arc-net-chain-id (net) (if (string= net "mainnet") 5042 5042002))   ; native currency USDC
-(defstartup +arc-chain-id+ (arc-net-chain-id *arc-net*))
-;; Arc's hardfork schedule (activation timestamps; Zero3..Zero6 from mainnet genesis).
-(defconstant +arc-zero6-ts-testnet+ 1779894517)   ; mainnet: from genesis
-(defconstant +arc-zero8-ts-testnet+ 1788447600)
+;; Arc mainnet (chain id 5042, native currency USDC). Its hardfork schedule by activation
+;; timestamp; Zero3..Zero6 from genesis.
 ;; Zero7: CallFrom (0x1800…0003) exists only from Zero7 (`arc-precompile-p`); before it the
 ;; address holds the genesis 1-byte placeholder, so a call there halts exceptionally and
 ;; burns the whole forwarded pool.
-(defconstant +arc-zero7-ts-testnet+ 1781791200)
 (defconstant +arc-zero7-ts-mainnet+ 1789052400)
 (defconstant +arc-zero8-ts-mainnet+ 1789052400)
 ;; Zero9 (arc-node v0.9.0 crates/execution-config/src/hardforks.rs:426-427): the Ed25519
 ;; precompile, PQ's early length check, a value-bearing creation's blocklist check.
-(defconstant +arc-zero9-ts-testnet+ 1796655600)
 (defconstant +arc-zero9-ts-mainnet+ 1797346800)   ; block 36 507 326
 
 (defun arc-fee-settlement (from coinbase egp base-fee gas-used tx receipt)
@@ -77,8 +70,6 @@
    header\'s extra_data (8-byte big-endian nextBaseFee), which the client itself
    validates (validate_extra_data_base_fee)."
   (declare (ignore coinbase))
-  (unless (string= *arc-net* "mainnet")
-    (error "post-block SystemAccounting model carries the MAINNET BaseFeeConfig only"))
   (observe-tx-begin!)
   (let* ((fp (multiple-value-bind (ok out)
                  (let ((*arc-system-precompiles-warm* (plusp gas-used)))   ; a tx ran (≥ 21000 gas)
@@ -103,55 +94,48 @@
 (defun arc-block-setup (n blk ts)
   "Per block: Arc's EL fork (Osaka: +CLZ, +P256VERIFY, EIP-7702 delegation) and its
    hardfork flags by timestamp (the schedule above)."
-  (declare (ignore blk))
+  (declare (ignore n blk))
   (unless (= *fork-ord* 18) (setf *fork-ord* 18) (%set-fork 18))   ; run-block: delegation on (≥ Prague)
-  (let ((mainnet (= +arc-chain-id+ 5042)))
-    (setf *arc-zero8* (>= ts (if mainnet +arc-zero8-ts-mainnet+ +arc-zero8-ts-testnet+))
-          *arc-zero6* (or mainnet (>= ts +arc-zero6-ts-testnet+))
-          *arc-zero7* (>= ts (if mainnet +arc-zero7-ts-mainnet+ +arc-zero7-ts-testnet+))
-          *arc-zero9* (>= ts (if mainnet +arc-zero9-ts-mainnet+ +arc-zero9-ts-testnet+))))
-  (unless *arc-zero6*
-    (error "block ~D (ts ~D) is pre-Zero6: its precompile gas rules are not in the spec — not reproducible (testnet Zero6 = ts ~D)" n ts +arc-zero6-ts-testnet+)))
+  (setf *arc-zero7* (>= ts +arc-zero7-ts-mainnet+)
+        *arc-zero8* (>= ts +arc-zero8-ts-mainnet+)
+        *arc-zero9* (>= ts +arc-zero9-ts-mainnet+)))
 
-(defun arc-chain-spec (&optional (net *arc-net*))
+(defun arc-chain-spec ()
   "Arc as a chain-spec: everything Arc changes about the generic replay."
-  (let ((mainnet (string= net "mainnet")))
-    (make-chain-spec
-     :name (format nil "Arc ~A" net) :id (arc-net-chain-id net)
-     :genesis-path (format nil "lean/external/arc-cache/genesis-~A.json" (if mainnet "mainnet" "testnet"))
-     :banner "fork=Osaka(18) + EIP-7623"
-     :reorg-depth 0                               ; BFT finality: a block never reverts
-     :rpc-url (or (sb-ext:posix-getenv "ARC_RPC_URL")
-                  (if mainnet "https://rpc.mainnet.arc.io" "https://rpc.testnet.arc.io"))
-     ;; ARC_CACHE_DIR: the supervisor's own $CACHE. Without it every supervisor on a box
-     ;; shares lean/external's (a test twin would read and write the live run's).
-     :cache-dir (pathname (let ((d (sb-ext:posix-getenv "ARC_CACHE_DIR")))
-                            (if (and d (plusp (length d)))
-                                (if (char= (char d (1- (length d))) #\/) d (concatenate 'string d "/"))
-                                (if mainnet "lean/external/arc-mainnet-cache/" "lean/external/arc-cache/"))))
-     :block-setup #'arc-block-setup               ; Osaka table + Zero6..9 by timestamp
-     :pre-block #'arc-pre-block!                  ; EIP-2935 only (no EIP-4788)
-     :post-block #'arc-post-block!                ; SystemAccounting storeGasValues
-     :system-rule #'arc-system-rule               ; BlockSystem.systemRule: target warm, GASPRICE 0
-     :tx-prewarm #'arc-tx-prewarm!                ; NativeCoin.txPrewarmSlots: unmetered warming
-     :fee #'arc-fee-settlement                    ; whole fee to the coinbase, no burn
-     :precompile-p #'arc-precompile-p             ; 0x1800… native USDC, PQ, CallFrom (Zero7+), Ed25519 (Zero9+)
-     :precompile-run #'arc-precompile-run
-     :frame-init #'arc-value-transfer-prewarm!    ; zero-address / blocklist / destructed reverts
-     :frame-init-log #'arc-value-transfer-log!    ; EIP-7708 transfer logs
-     :selfdestruct #'arc-selfdestruct-check
-     :p256verify t                                ; EIP-7951 at 0x100 (block 1888235 = first use)
-     ;; Call frames on (the execution-gas views). A live replay records them from its switch
-     ;; block on; full history comes from a re-replay from genesis in its own directory,
-     ;; swapped in at the tip (docs/eth-protocol-views.md §7.3).
-     :observe-kinds '(:storage_diff :account_diff :transfer :log :tx :block :call))))
+  (make-chain-spec
+    :name "Arc mainnet" :id 5042
+    :genesis-path "lean/external/arc-cache/genesis-mainnet.json"
+    :banner "fork=Osaka(18) + EIP-7623"
+    :reorg-depth 0                               ; BFT finality: a block never reverts
+    :rpc-url (or (sb-ext:posix-getenv "ARC_RPC_URL")
+                 "https://rpc.mainnet.arc.io")
+    ;; ARC_CACHE_DIR: the supervisor's own $CACHE. Without it every supervisor on a box
+    ;; shares lean/external's (a test twin would read and write the live run's).
+    :cache-dir (pathname (let ((d (sb-ext:posix-getenv "ARC_CACHE_DIR")))
+                           (if (and d (plusp (length d)))
+                               (if (char= (char d (1- (length d))) #\/) d (concatenate 'string d "/"))
+                               "lean/external/arc-mainnet-cache/")))
+    :block-setup #'arc-block-setup               ; Osaka table + Zero7..9 by timestamp
+    :pre-block #'arc-pre-block!                  ; EIP-2935 only (no EIP-4788)
+    :post-block #'arc-post-block!                ; SystemAccounting storeGasValues
+    :system-rule #'arc-system-rule               ; BlockSystem.systemRule: target warm, GASPRICE 0
+    :tx-prewarm #'arc-tx-prewarm!                ; NativeCoin.txPrewarmSlots: unmetered warming
+    :fee #'arc-fee-settlement                    ; whole fee to the coinbase, no burn
+    :precompile-p #'arc-precompile-p             ; 0x1800… native USDC, PQ, CallFrom (Zero7+), Ed25519 (Zero9+)
+    :precompile-run #'arc-precompile-run
+    :frame-init #'arc-value-transfer-prewarm!    ; zero-address / blocklist / destructed reverts
+    :frame-init-log #'arc-value-transfer-log!    ; EIP-7708 transfer logs
+    :selfdestruct #'arc-selfdestruct-check
+    :p256verify t                                ; EIP-7951 at 0x100 (block 1888235 = first use)
+    ;; Call frames on (the execution-gas views). A live replay records them from its switch
+    ;; block on; full history comes from a re-replay from genesis in its own directory,
+    ;; swapped in at the tip (docs/eth-protocol-views.md §7.3).
+    :observe-kinds '(:storage_diff :account_diff :transfer :log :tx :block :call)))
 
-(register-chain-spec "arc-mainnet" (lambda () (arc-chain-spec "mainnet")))
-(register-chain-spec "arc-testnet" (lambda () (arc-chain-spec "testnet")))
+(register-chain-spec "arc-mainnet" #'arc-chain-spec)
 
-(defun main-arc (args &optional (net *arc-net*))
-  "Install Arc (NET: testnet or mainnet), then run the generic driver (chains/driver.lisp)."
-  (setf *arc-net* net +arc-chain-id+ (arc-net-chain-id net))
-  (install-chain-spec! (arc-chain-spec net))
+(defun main-arc (args)
+  "Install Arc, then run the generic driver (chains/driver.lisp)."
+  (install-chain-spec! (arc-chain-spec))
   (replay-main args))
 
