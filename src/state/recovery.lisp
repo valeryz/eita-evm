@@ -95,9 +95,23 @@
 
 ;;; Layered files (Lean Part D, Evm.Persist.Layered).
 
+(defvar *sealed-cache* nil "(files . set): `sealed-set` of the last FILES list asked.")
+
+(defun sealed-set (files)
+  "The sealed components of FILES as an EQUAL hash set, built once per FILES list: the
+   view's decisions ask it once per component of every point (a pile of L single-block
+   layers makes L chains of up to L components)."
+  (let ((c *sealed-cache*))
+    (if (eq (car c) files)
+        (cdr c)
+        (let ((set (make-hash-table :test 'equal)))
+          (loop for (comp . st) in files when (eq st :sealed) do (setf (gethash comp set) t))
+          (setf *sealed-cache* (cons files set))
+          set))))
+
 (defun point-status (files comps)
   "Lean `pointStatus`: :sealed iff the point has components and all are sealed."
-  (if (and comps (every (lambda (c) (member (cons c :sealed) files :test #'equal)) comps))
+  (if (and comps (let ((set (sealed-set files))) (every (lambda (c) (gethash c set)) comps)))
       :sealed
       :torn))
 
@@ -114,9 +128,10 @@
 (defun gc-files (anchors files points)
   "Lean `gcFiles`: the non-corrupt files no kept point names. Proved:
    gcFiles_preserves_resume (the resume point does not move)."
-  (let ((keep (keep-files anchors files points)))
+  (let ((keep (make-hash-table :test 'equal)))
+    (dolist (c (keep-files anchors files points)) (setf (gethash c keep) t))
     (loop for (c . st) in files
-          when (and (not (eq st :corrupt)) (not (member c keep :test #'equal))) collect c)))
+          when (and (not (eq st :corrupt)) (not (gethash c keep))) collect c)))
 
 ;;; --- Reading the durable state ------------------------------------------------
 
@@ -158,44 +173,54 @@
 
 (defun strip-hash (c) (if (eq (first c) :base) (list :base (second c)) (list :layer (second c) (third c))))
 
-(defun verified-base-p (anchors b files)
-  "A sealed snap-B whose own root check passed (an anchor at B naming the base alone)."
-  (and (member (cons (list :base b) :sealed) files :test #'equal)
-       (some (lambda (a)
-               (and (eql (first a) b) (second a)
-                    (let ((c (eita.state.snapshot:parse-composition (third a) b)))
-                      (and (= (length c) 1) (eq (first (first c)) :base)))))
-             anchors)))
-
 (defun checked-base-p (base anchors)
   "Did a passed root check read the base BASE, (:base B), alone or under an anchor's layers?"
   (loop for (b ok hash) in anchors
         thereis (and ok (member base (mapcar #'strip-hash (eita.state.snapshot:parse-composition hash b))
                                 :test #'equal))))
 
-(defun resolve (anchors files n)
+(defun layer-index (anchors files)
+  "What `resolve` looks up, built in one pass: (widest verified . chains) — the widest
+   sealed layer ending at each block (the smallest parent), the blocks with a verified
+   base (a sealed snap-B whose own root check passed: an anchor at B naming the base
+   alone), and the chains resolved so far (by block)."
+  (let ((widest (make-hash-table)) (verified (make-hash-table)) (sealed (sealed-set files)))
+    (loop for (c . st) in files
+          when (and (eq st :sealed) (eq (first c) :layer))
+            do (let ((w (gethash (third c) widest)))
+                 (when (or (null w) (< (second c) (second w))) (setf (gethash (third c) widest) c))))
+    (loop for (b ok hash) in anchors
+          when (and ok (gethash (list :base b) sealed)
+                    (let ((c (eita.state.snapshot:parse-composition hash b)))
+                      (and (= (length c) 1) (eq (first (first c)) :base))))
+            do (setf (gethash b verified) t))
+    (list* widest verified (make-hash-table))))
+
+(defun resolve (anchors files n &optional (index (layer-index anchors files)))
   "The chain a resume from the sealed layer ending at N loads: that layer (the widest one
    ending there), then down to a verified base, through the widest layer ending at each
    parent. Unverified bases are used only where no layer continues the chain. May name a
-   missing component (the point is then :torn)."
-  (labels ((layers-ending (b)
-             (sort (loop for (c . st) in files
-                         when (and (eq st :sealed) (eq (first c) :layer) (= (third c) b)) collect c)
-                   #'< :key #'second))
-           (down (b acc depth)
-             (cond ((> depth 100000) (cons (list :base b) acc))   ; a cycle cannot occur; bound anyway
-                   ((verified-base-p anchors b files) (cons (list :base b) acc))
-                   ((layers-ending b) (let ((l (first (layers-ending b)))) (down (second l) (cons l acc) (1+ depth))))
-                   (t (cons (list :base b) acc)))))
-    (let ((l (first (layers-ending n))))
-      (and l (down (second l) (list l) 0)))))
+   missing component (the point is then :torn). INDEX (`layer-index`) is shared by the
+   calls over one view: each block's chain is walked once."
+  (destructuring-bind (widest verified . chains) index
+    (flet ((chain (b)                   ; the components from the base up to block B
+             (let ((path '()) (depth 0))
+               (loop until (or (gethash b chains) (gethash b verified) (null (gethash b widest))
+                               (> depth 100000))   ; a cycle cannot occur; bound anyway
+                     do (let ((l (gethash b widest))) (push (cons b l) path) (setf b (second l)) (incf depth)))
+               (let ((acc (or (gethash b chains) (list (list :base b)))))
+                 (loop for (blk . l) in path
+                       do (setf acc (append acc (list l)) (gethash blk chains) acc))
+                 acc))))
+      (let ((l (gethash n widest)))
+        (and l (append (chain (second l)) (list l)))))))
 
 (defun read-points (anchors files)
   "One point per block: the first sealed of its candidate compositions — its anchors'
    (passed checks first, the fewest components first: a compacted base before the stack it
    replaced), the base snap at the block, the chain of the widest layer ending there — else
    the first of them. (One per block keeps `keepVerified` two distinct blocks.)"
-  (let ((cands (make-hash-table)))
+  (let ((cands (make-hash-table)) (index (layer-index anchors files)))
     (flet ((add (b comps) (setf (gethash b cands) (append (gethash b cands) (list comps)))))
       (loop for (b nil comps) in (stable-sort
                                   (loop for (b ok hash) in anchors
@@ -208,7 +233,7 @@
             when (and (eq st :sealed) (eq (first c) :base)) do (add (second c) (list c)))
       (loop for (c . st) in files
             when (and (eq st :sealed) (eq (first c) :layer))
-              do (add (third c) (resolve anchors files (third c)))))
+              do (add (third c) (resolve anchors files (third c) index))))
     (sort (loop for b being the hash-keys of cands using (hash-value cs)
                 collect (cons b (or (find-if (lambda (c) (eq (point-status files c) :sealed)) cs) (first cs))))
           #'< :key #'car)))
