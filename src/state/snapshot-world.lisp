@@ -189,7 +189,7 @@
          (tmp (if full (eita.state.snapshot:snap-tmp-path dir n) (eita.state.snapshot:layer-tmp-path dir p n)))
          (final (if full (eita.state.snapshot:snap-path dir n) (eita.state.snapshot:layer-path dir p n)))
          (recs '()) (codes (make-hash-table :test 'eql)))
-    (when (probe-file tmp) (sb-ext:run-program "rm" (list "-rf" (namestring tmp)) :search t))
+    (when (probe-file tmp) (eita.state.snapshot:delete-tree tmp))
     ;; the addresses the layer mentions: in a full world every account with an entry, in a
     ;; layer every faulted one, every one whose storage was touched or wiped
     (map-accts (lambda (r)
@@ -407,7 +407,7 @@
                            (:minor
                             (destructuring-bind (run p n) (rest job)
                               (let ((tmp (eita.state.snapshot:layer-tmp-path dir p n)) (fin (eita.state.snapshot:layer-path dir p n)))
-                                (when (probe-file tmp) (sb-ext:run-program "rm" (list "-rf" (namestring tmp)) :search t))
+                                (when (probe-file tmp) (eita.state.snapshot:delete-tree tmp))
                                 (eita.state.snapshot:write-composed tmp *chain-id* n (getf (eita.state.snapshot:snap-manifest (first run)) :state-root) ; @veil start-compaction!/compose
                                                           run nil :parent p
                                                           :provenance (format nil "eita minor compaction ~D-~D, code ~A" p n (engine-code-version)))
@@ -416,7 +416,7 @@
                            (:major
                             (destructuring-bind (run n) (rest job)
                               (let ((tmp (eita.state.snapshot:snap-tmp-path dir n)))
-                                (when (probe-file tmp) (sb-ext:run-program "rm" (list "-rf" (namestring tmp)) :search t))
+                                (when (probe-file tmp) (eita.state.snapshot:delete-tree tmp))
                                 (eita.state.snapshot:write-composed tmp *chain-id* n (getf (eita.state.snapshot:snap-manifest (first run)) :state-root) ; @veil start-compaction!/compose
                                                           run base
                                                           :provenance (format nil "eita major compaction to ~D over ~D, code ~A"
@@ -519,7 +519,7 @@
       (let ((m (eita.state.snapshot:snap-block s)))
         (when (eql *base-check-due* m) (setf *base-check-due* nil)) ; @veil discard-compacting-base!/due
         (eita.state.snapshot:snap-close s) ; @veil discard-compacting-base!/close
-        (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring (eita.state.snapshot:snap-dir s)))) :search t) ; @veil discard-compacting-base!/rm
+        (eita.state.snapshot:delete-tree (eita.state.snapshot:snap-dir s)) ; @veil discard-compacting-base!/rm
         (format t "~&[layers] compacted base snap-~D DISCARDED: ~A~%" m why)
         (force-output)))))
 
@@ -589,7 +589,7 @@
     (sb-thread:with-mutex (*stack-lock*) (sb-thread:barrier (:write)) (setf *layers* keep)) ; @veil rollback-to!/publish
     (dolist (l drop)
       (eita.state.snapshot:snap-close l) ; @veil rollback-to!/close
-      (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring (eita.state.snapshot:snap-dir l)))) :search t)) ; @veil rollback-to!/rm
+      (eita.state.snapshot:delete-tree (eita.state.snapshot:snap-dir l))) ; @veil rollback-to!/rm
     (clear-hot! world)
     (format t "~&[layers] rolled back to block ~D (~D layers dropped)~%" top (length drop))
     (force-output)

@@ -61,7 +61,7 @@
         (format t "~&import: chain ~D block ~D ~A, stateRoot ~A; about ~D accounts, ~D slots~%"
                 chain-id block hash root (first expect) (second expect))
         (when (probe-file final) (error "import: ~A exists" final))
-        (when (probe-file tmp) (sb-ext:run-program "rm" (list "-rf" (namestring tmp)) :search t))
+        (when (probe-file tmp) (ss:delete-tree tmp))
         (let ((w (eita.state.snapshot:make-writer tmp chain-id block root :expect expect))
               (tag 0) (manifest nil))
           (sb-sys:with-pinned-objects (b)

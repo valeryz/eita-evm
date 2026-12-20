@@ -258,6 +258,6 @@
       (dolist (c gone)
         (let ((sp (eita.state.snapshot:component-path dir c)))
           (when (probe-file sp)
-            (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring sp))) :search t)))) ; @veil run-gc/rm
+            (eita.state.snapshot:delete-tree sp)))) ; @veil run-gc/rm
       (format t "~{~A~^ ~}~%" (mapcar #'component-name gone))
       (mapcar #'component-name gone))))

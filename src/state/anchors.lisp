@@ -323,7 +323,7 @@
   (dolist (p (loop for pat in '(".tmp-snap-*/" ".old-snap-*/" ".tmp-layer-*/" ".old-layer-*/" "frontiers/.tmp-frontier-*/" "frontiers/.old-frontier-*/")
                    append (directory (merge-pathnames pat (state-dir)))))
     (format t "~&[anchor] removing interrupted ~A~%" (namestring p))
-    (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring p))) :search t)))
+    (eita.state.snapshot:delete-tree p)))
 
 (defun root-check-threads ()
   "The checker shares the machine with the replay: half the hardware threads, at most 16

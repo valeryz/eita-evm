@@ -134,6 +134,26 @@
   (let ((fd (sb-posix:open (namestring path) sb-posix:o-rdonly)))
     (unwind-protect (sb-posix:fsync fd) (sb-posix:close fd))))
 
+(defun delete-tree (path)
+  "rm -rf PATH in process: no child, so no fork of this many-GB image per directory. Never
+   follows a symlink (PATH itself included: a link loses only its link); a missing PATH is
+   no error; any other error is logged, never signalled, and the rest is still deleted."
+  (labels ((rm (p)
+             (handler-case
+                 (let ((st (handler-case (sb-posix:lstat p) (sb-posix:syscall-error () nil))))
+                   (cond ((null st))
+                         ((/= (logand (sb-posix:stat-mode st) sb-posix:s-ifmt) sb-posix:s-ifdir) (sb-posix:unlink p))
+                         (t (dolist (n (let ((d (sb-posix:opendir p)))
+                                         (unwind-protect
+                                              (loop for e = (sb-posix:readdir d) until (sb-alien:null-alien e)
+                                                    for n = (sb-posix:dirent-name e)
+                                                    unless (member n '("." "..") :test #'string=) collect n)
+                                           (sb-posix:closedir d))))
+                              (rm (format nil "~A/~A" p n)))
+                            (sb-posix:rmdir p))))
+               (error (e) (format *error-output* "~&delete-tree ~A: ~A~%" p e)))))
+    (rm (string-right-trim "/" (namestring path)))))
+
 ;;; ---------------------------------------------------------------- writer streams
 
 (defconstant +wbuf+ (* 4 1024 1024))
@@ -886,7 +906,7 @@
     (sb-posix:rename (string-right-trim "/" (namestring tmpdir)) fin) ; @veil snap-publish/rename
     (fsync-path parent)
     (when (probe-file old)
-      (sb-ext:run-program "rm" (list "-rf" old) :search t))
+      (delete-tree old))
     final))
 
 (defun layer-codes (layers)

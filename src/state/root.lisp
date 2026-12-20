@@ -346,7 +346,7 @@
          (tmp (format nil "~A.tmp-~A/" (subseq f 0 p) (subseq f p))))
     (if (< d 2)
         (progn (format t "frontier: none (account depth ~D: rebuilt whole)~%" d) nil)
-        (progn (sb-ext:run-program "rm" (list "-rf" tmp) :search t)
+        (progn (ss:delete-tree tmp)
                (ensure-directories-exist tmp)
                (%make-fout :tmp tmp :final (format nil "~A/" f) :d d)))))
 
@@ -486,7 +486,7 @@
         (dolist (old (nthcdr 2 (sort (mapcar (lambda (p) (cons (parse-integer (subseq (car (last (pathname-directory p))) 9) :junk-allowed t) p))
                                              (directory (concatenate 'string parent "frontier-*/")))
                                      #'> :key (lambda (c) (or (car c) -1)))))
-          (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring (cdr old)))) :search t)))
+          (ss:delete-tree (cdr old))))
       (format t "frontier: ~A published in ~,1F s: account depth ~D; ~{~A ~D bytes~^, ~}; ~D roots, ~D regions (by depth 1..6: ~{~D~^ ~}), ~D tries of ~D+ leaves rebuilt whole (not dense)~%"
               (fout-final fo) (/ (- (get-internal-real-time) t0) internal-time-units-per-second) d
               (loop for f in (reverse files) append (list (first f) (second f)))
@@ -774,7 +774,7 @@
                (ss:advise-sequential (ss:snap-slot-map s))
                (make-cx :base s :layers ls :d d :lv (make-levels d)))
              (pass (c)
-               (when cx (when (cx-fo cx) (sb-ext:run-program "rm" (list "-rf" (fout-tmp (cx-fo cx))) :search t))
+               (when cx (when (cx-fo cx) (ss:delete-tree (fout-tmp (cx-fo cx))))
                      (seed-close (cx-seed cx)))
                (setf cx c (cx-fo cx) (and frontier (make-fout frontier (cx-d cx))))
                (multiple-value-bind (root na ns) (check-pass cx (max 1 threads))
@@ -795,7 +795,7 @@
                    (handler-case (frontier-finish (cx-fo cx) (cx-lv cx) m na ns)
                      (error (e) (format t "frontier: not written: ~A~%" e))))
                  (values (eita.mpt:bytes->hex root) expected na ns))))
-        (when (and cx (cx-fo cx)) (sb-ext:run-program "rm" (list "-rf" (fout-tmp (cx-fo cx))) :search t))
+        (when (and cx (cx-fo cx)) (ss:delete-tree (fout-tmp (cx-fo cx))))
         (when cx (seed-close (cx-seed cx)))
         (mapc #'ss:snap-close (car opened))
         (mapc #'ss:snap-close ls)
