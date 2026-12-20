@@ -472,7 +472,9 @@
            (setf *retired* (append run *retired*)) ; @veil compaction-step!/retire
            (format t "~&[layers] composed ~D layers into layer-~D-~D~%" (length run)
                    (eita.state.snapshot:snap-parent composed) (eita.state.snapshot:snap-block composed))
-           (prune-dumps!)))
+           ;; a backlog's GC waits: run every few blocks over a deep pile it stalls the replay
+           ;; thread, and the next root check's verdict GCs anyway (deleting less is safe)
+           (when (<= (length *layers*) (* 2 +max-layers+)) (prune-dumps!))))
         (:major
          ;; the new base replaces the old one only once its own root check passed
          (setf *compacting-base* (third r)) ; @veil compaction-step!/cbase
@@ -484,15 +486,21 @@
            (fence (and pending-anchors (reduce #'min pending-anchors))))
       (let ((run (and (> (length disk) +max-layers+) ; @veil compaction-step!/minor-run
                       (let ((eligible (loop for l in old
-                                            while (and (<= (eita.state.snapshot:snap-block l) horizon)
-                                                       (or (null fence) (<= (eita.state.snapshot:snap-block l) fence)))
-                                            collect l))
-                            (seed (car (known-frontier))))  ; never across the frontier's block
-                        (or (minor-run (remove-if (lambda (l) (and seed (> (eita.state.snapshot:snap-block l) seed))) eligible))
-                            (minor-run (remove-if-not (lambda (l) (and seed (> (eita.state.snapshot:snap-block l) seed))) eligible)))))))
+                                            while (<= (eita.state.snapshot:snap-block l) horizon) collect l))
+                            (seed (car (known-frontier))))
+                        ;; runs never cross a pending anchor or the frontier's block: the
+                        ;; segments between them, oldest first, are composed apart (layers
+                        ;; above a queued check no longer pile up one per block)
+                        (flet ((segment (l)
+                                 (let ((b (eita.state.snapshot:snap-block l)))
+                                   (cons (count-if (lambda (a) (< a b)) pending-anchors) (and seed (> b seed))))))
+                          (loop while eligible
+                                thereis (let ((k (segment (first eligible))))
+                                          (minor-run (loop while (and eligible (equal (segment (first eligible)) k))
+                                                           collect (pop eligible))))))))))
         (cond
           ;; minor (size-tiered, `minor-run`): over +max-layers+ on disk, eight consecutive
-          ;; layers of like size composed into one, never past a pending anchor or into the
+          ;; layers of like size composed into one, never across a pending anchor or into the
           ;; reorg window — the stack stays shallow for reads whatever the layers' spans
           (run                                  ; RUN: newest first
            (start-compaction! (list :minor run (eita.state.snapshot:snap-parent (car (last run))) ; @veil compaction-step!/minor

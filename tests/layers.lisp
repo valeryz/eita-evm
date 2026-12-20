@@ -102,6 +102,21 @@
         (eita.state.recovery:run-gc dir :pinned (eita.state::live-components))))
     (check :gc-spares-frozen-layer (and (probe-file (merge-pathnames "layer-117-118/" dir)) t) t)))
 
+(defun gc-over-a-pile ()
+  "The view and GC over 2,000 single-block layers above a verified base (a queued root check
+   held compaction off them): linear per component, not a rescan of the file list per chain
+   step (cubic: minutes per GC). A wide layer-1500-1600 takes the chains past its 100
+   single-block layers, which go."
+  (let* ((anchors (list (list 500 t "h500") (list 1000 t "h1000")))
+         (files (append (list (cons (list :base 500) :sealed) (cons (list :base 1000) :sealed)
+                              (cons (list :layer 1500 1600) :sealed))
+                        (loop for p from 1000 below 3000 collect (cons (list :layer p (1+ p)) :sealed))))
+         (t0 (get-internal-real-time))
+         (gone (eita.state.recovery:gc-files anchors files (eita.state.recovery:read-points anchors files)))
+         (secs (/ (- (get-internal-real-time) t0) internal-time-units-per-second)))
+    (check :gc-pile-victims gone (loop for p from 1500 below 1600 collect (list :layer p (1+ p))))
+    (check :gc-pile-fast (< secs 5) t)))
+
 (defun tip-freezes-stay-bounded ()
   "Every block a layer, as at the tip: a world over a base, each block's hot set frozen and
    written by the writer thread, `collect-written!` polled between blocks. The tables the
@@ -668,6 +683,7 @@
   (fences-wide)
   (writer-refuses)
   (gc-spares-frozen-layer)
+  (gc-over-a-pile)
   (tip-freezes-stay-bounded)
   (dolist (sub '(:due :running :above :guard)) (rollback-discards-pending-base sub))
   (sb-ext:run-program "rm" (list "-rf" *dir*) :search t)
