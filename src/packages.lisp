@@ -124,7 +124,7 @@
   (:use #:cl)
   (:export
            #:*foreign-layer* #:+empty-code-hash+ #:advise-sequential #:component-of
-           #:component-path #:compose-accounts-2 #:compose-range #:composition-string #:hardware-threads
+           #:component-path #:compose-accounts-2 #:compose-range #:composition-string #:delete-tree #:hardware-threads
            #:int->octets #:key-range #:layer-path #:layer-tmp-path #:lookup-account #:lookup-account-h
            #:make-run #:make-writer #:mapping-sap #:octets->int #:parse-composition #:read-manifest #:release-range #:s1-included-p #:sap-be
            #:snap #:snap-acct #:snap-block #:snap-close #:snap-code #:snap-content-hash

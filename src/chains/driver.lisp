@@ -329,7 +329,7 @@
                      (when (and (eq (first (car c)) :layer) (eql (third (car c)) rn) (eq (cdr c) :sealed)
                                 (other-branch-p path))
                        (format t "~&resume: ~A holds block ~D of another branch (header root ~A): deleted~%" path rn root)
-                       (sb-ext:run-program "rm" (list "-rf" (string-right-trim "/" (namestring path))) :search t))))
+                       (eita.state.snapshot:delete-tree path))))
                  (let ((next (eita.state.recovery:run-resume (snapshot-dir))))
                    (unless (integerp next) (error "resume: no point left below the abandoned branch at ~D (~A)" rn next))
                    (return-from resume-from-anchor! (resume-from-anchor! world next))))
