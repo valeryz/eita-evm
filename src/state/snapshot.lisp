@@ -903,6 +903,16 @@
 
 ;;; ---------------------------------------------------------------- code tables, manifest, publication
 
+(defun codes-ascending (codes)
+  "CODES (an alist of (codehash . octets)) without duplicate hashes, the last occurrence
+   kept (as `remove-duplicates` keeps it), in ascending hash order. One hash table pass:
+   SBCL 2.5.8's list `remove-duplicates` :test #'= is quadratic, and a minor compaction over
+   Base's old layers hands in ~500k codes (minutes per 100k; the 2026-12-21 compaction)."
+  (let ((h (make-hash-table :test 'eql :size (max 16 (length codes)))) (l '()))
+    (dolist (c codes) (setf (gethash (car c) h) c))
+    (maphash (lambda (k c) (declare (ignore k)) (push c l)) h)
+    (sort l #'< :key #'car)))
+
 (defun write-codes (dir chain-id block base codes)
   "code.dat and code.idx in DIR: BASE's codes (in hash order; BASE NIL: none) merged with
    CODES: an alist of (codehash . octets) in any order, duplicates ignored (octets may be a
@@ -916,7 +926,7 @@
                                     (unless (> (car c) last) (error "write-codes: code ~X out of order" (car c)))
                                     (setf last (car c)))
                                   c)))
-                   (let ((l (sort (remove-duplicates (copy-list codes) :key #'car :test #'=) #'< :key #'car)))
+                   (let ((l (codes-ascending codes)))
                      (lambda () (pop l)))))
          (head (funcall next))
          (o (make-out (merge-pathnames "code.dat" dir)))
