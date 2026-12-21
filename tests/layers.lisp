@@ -375,6 +375,23 @@
                    layers on top: at most ~D layers, ~,1F bytes written per byte of the new layers~%"
                 (length (settle old)) n most (/ (- written w) (* n block-bytes)))))))
 
+(defun codes-dedup-at-scale ()
+  "`codes-ascending` (write-codes' alist path) = the old remove-duplicates + sort on a small
+   sample (the last occurrence kept), and 500k codes with duplicates in seconds at most, not
+   the quadratic tens of minutes on SBCL 2.5.8 (the 2026-12-21 Base compaction)."
+  (flet ((old (codes) (sort (remove-duplicates (copy-list codes) :key #'car :test #'=) #'< :key #'car))
+         (sample (n m) (loop for i below n collect (cons (+ (ash 1 255) (rnd m)) i))))
+    (dotimes (k 20)
+      (let ((codes (sample (1+ (rnd 300)) 50)))
+        (check (list :codes-ascending-sample k) (codes-ascending codes) (old codes))))
+    (let* ((codes (sample 500000 250000))
+           (t0 (get-internal-real-time)) (got (codes-ascending codes))
+           (secs (/ (- (get-internal-real-time) t0) internal-time-units-per-second)))
+      (check :codes-ascending-unique (length got)
+             (let ((h (make-hash-table))) (dolist (c codes) (setf (gethash (car c) h) t)) (hash-table-count h)))
+      (check :codes-ascending-sorted (loop for (a b) on got while b always (< (car a) (car b))) t)
+      (check :codes-ascending-fast (< secs 10) t))))
+
 (defun shallow-compaction ()
   "Base 100, single-block layers 101..160 (a delta each), a root check pending at 120 and the
    frontier at 110, compaction run to rest at block 160 (reorg window 64: horizon 96 —
@@ -914,6 +931,7 @@
   (frontier-survives-compaction)
   (logarithmic-segments)
   (shallow-compaction)
+  (codes-dedup-at-scale)
   (delete-tree *dir*)
   (format t "~D rounds, ~D failures~%" rounds *fails*)
   (eita.test:finish :code (if (zerop *fails*) 0 1)))
