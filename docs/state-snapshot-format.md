@@ -10,8 +10,8 @@ import (§10, "Import from reth") starts from one, and the layers, their compact
 anchors' root check follow (docs/layered-snapshots.md, "A stack over a version 2 base"). The
 frontier and the root worker (§7, §8) are not built yet: a stack is root-checked at anchors
 (`src/state/root.lisp`, a separate process over the base and the layers; a compacted base
-before it replaces the old one), and over 16 disk layers a run of eight is composed into one
-(minor compaction). Version 1 (raw key order: 96 B accounts by `addr`, 88 B slots by
+before it replaces the old one), and the newest layers of a segment are composed into one
+once they outweigh half the layer below them (minor compaction). Version 1 (raw key order: 96 B accounts by `addr`, 88 B slots by
 `(addr, slot)`, fences built when a snapshot is opened) is no longer read: `snap-open` refuses
 it. Its description, and the converter that moved the chains off it (`eita convert-snapshot`),
 are this document and `src/state/convert.lisp` at commit 49d36d2. Lean definitions and
