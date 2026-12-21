@@ -333,6 +333,109 @@
            (mapc #'snap-close *open*))
       (if old-env (sb-posix:setenv "EITA_STATE_DIR" old-env 1) (sb-posix:unsetenv "EITA_STATE_DIR")))))
 
+;;; Minor compaction keeps a segment logarithmic (`minor-run`): each layer at least twice
+;;; the bytes of the layers above it, whatever their sizes. First on layer sizes alone (the
+;;; Base stack of 2026-12-21: 27 layers of 0.1-20 GB that the size-tiered rule never merged,
+;;; then 20,000 single-block layers), then through `compaction-step!` on a real stack.
+
+(defun fake-layer (bytes)
+  (%make-snap :manifest (list :kind :layer :files (list (list "storage.dat" bytes "0")))))
+
+(defun settle (stack)
+  "STACK (layers oldest first) after every `minor-run` due: (values stack bytes-written)."
+  (let ((written 0))
+    (loop for run = (eita.state::minor-run stack)
+          while run
+          do (let ((b (reduce #'+ run :key #'eita.state::layer-bytes)))
+               (incf written b)
+               (setf stack (append (ldiff stack (last stack (length run))) (list (fake-layer b))))))
+    (values stack written)))
+
+(defun log-shaped-p (stack)
+  (loop for (l . above) on stack
+        always (or (null above) (>= (eita.state::layer-bytes l) (* 2 (reduce #'+ above :key #'eita.state::layer-bytes))))))
+
+(defun logarithmic-segments ()
+  (let* ((old (loop repeat 27 collect (fake-layer (floor (* 1e8 (expt 200 (/ (rnd 1000) 1000.0)))))))
+         (old-bytes (reduce #'+ old :key #'eita.state::layer-bytes))
+         (block-bytes 300000) (n 20000) (most 0) (written 0))
+    (multiple-value-bind (stack w) (settle old)
+      (check :log-old-shaped (log-shaped-p stack) t)
+      (check :log-old-merged (<= (length stack) 6) t)
+      (incf written w)
+      (dotimes (i n)
+        (multiple-value-bind (s w) (settle (append stack (list (fake-layer block-bytes))))
+          (setf stack s most (max most (length s)))
+          (incf written w)))
+      (let ((total (+ old-bytes (* n block-bytes))))
+        (check :log-shaped (log-shaped-p stack) t)
+        (check :log-depth-bounded (<= most (+ 2 (log (/ total block-bytes) 3))) t)
+        (format t "logarithmic segments: 27 old layers -> ~D after their first compaction; ~D single-block ~
+                   layers on top: at most ~D layers, ~,1F bytes written per byte of the new layers~%"
+                (length (settle old)) n most (/ (- written w) (* n block-bytes)))))))
+
+(defun shallow-compaction ()
+  "Base 100, single-block layers 101..160 (a delta each), a root check pending at 120 and the
+   frontier at 110, compaction run to rest at block 160 (reorg window 64: horizon 96 —
+   nothing to do) and at 220 (horizon 156): no composition crosses 110 or 120 or enters the
+   window, every segment is log-shaped, the view is the model's. Then the check at 120 passes
+   and its frontier is the seed: the layers up to 120 settle into one log-shaped segment."
+  (let* ((dir (format nil "~Ashallow/" *dir*))
+         (old-env (sb-ext:posix-getenv "EITA_STATE_DIR"))
+         (vars '(eita.state::*base* eita.state::*layers* eita.state::*compacting-base* eita.state::*compactor*
+                 eita.state::*compactor-job* eita.state::*compactor-result* eita.state::*retired*
+                 eita.state::*frontier-seed* eita.state::*current-world* eita.state::*keep-zero-slots*
+                 eita.state::*fault-account-hook* eita.state::*fault-slot-hook* eita.state::*storage-wipe-hook*))
+         (saved (mapcar #'symbol-value vars)))
+    (delete-tree dir)
+    (ensure-directories-exist dir)
+    (sb-posix:setenv "EITA_STATE_DIR" dir 1)
+    (unwind-protect
+         (let ((*dir* dir) (*open* '()) (acc (make-hash-table)) (sto (make-hash-table :test 'equal)))
+           (apply-delta acc sto (mapcar (lambda (e) (list (first e) (second e) nil (remove 0 (fourth e) :key #'cdr))) (rand-delta)))
+           ;; a base that outweighs eight times the layers: no major compaction here
+           (loop for a from #x100000 below (+ #x100000 4000)
+                 do (setf (gethash a acc) (list 1 1 +ec+ nil))
+                    (dotimes (k 5) (setf (gethash (cons a k) sto) 1)))
+           (multiple-value-bind (ma ms) (mat acc sto) (setf acc ma sto ms))
+           (let ((base (write-base 100 acc sto)) (layers '()))
+             (loop for p from 100 below 160
+                   do (let ((d (rand-delta))) (apply-delta acc sto d) (push (write-layer p (1+ p) d) layers)))
+             (eita.state::back-world! (eita.state:make-world) base layers)
+             (setf eita.state::*compacting-base* nil eita.state::*compactor* nil eita.state::*compactor-job* nil
+                   eita.state::*compactor-result* nil eita.state::*retired* '())
+             (flet ((settle-at (n pending seed)
+                      (setf eita.state::*frontier-seed* (list seed))
+                      (let ((*standard-output* (make-broadcast-stream)))
+                        (loop (eita.state::compaction-step! n pending)
+                              (if eita.state::*compactor*
+                                  (sb-thread:join-thread eita.state::*compactor* :default nil)
+                                  (return)))))
+                    (spans-p (l b) (< (snap-parent l) b (snap-block l)))
+                    (segment (lo hi) (reverse (remove-if-not (lambda (l) (and (>= (snap-parent l) lo) (<= (snap-block l) hi)))
+                                                             eita.state::*layers*))))
+               (settle-at 160 '(120) 110)
+               (check :shallow-window-untouched (length eita.state::*layers*) 60)
+               (settle-at 220 '(120) 110)
+               (let ((ls eita.state::*layers*))
+                 (check :shallow-no-crossing (notany (lambda (l) (or (spans-p l 110) (spans-p l 120))) ls) t)
+                 (check :shallow-window-kept (every (lambda (l) (or (<= (snap-block l) 156) (= (snap-parent l) (1- (snap-block l))))) ls) t)
+                 (check :shallow-segments (every #'log-shaped-p (list (segment 100 110) (segment 110 120) (segment 120 156))) t)
+                 (check :shallow-fewer (< (length ls) 30) t)
+                 (check :shallow-no-major eita.state::*compacting-base* nil)
+                 (check-view :shallow-view ls base acc sto))
+               (settle-at 220 '() 120)
+               (let ((ls eita.state::*layers*))
+                 (check :shallow-below-120 (log-shaped-p (segment 100 120)) t)
+                 (check :shallow-120-kept (notany (lambda (l) (spans-p l 120)) ls) t)
+                 (format t "shallow compaction: 60 single-block layers -> ~D (~D below the window)~%"
+                         (length ls) (count-if (lambda (l) (<= (snap-block l) 156)) ls))
+                 (check-view :shallow-view-2 ls base acc sto)))
+             (mapc #'snap-close eita.state::*retired*)
+             (mapc #'snap-close (remove-if-not #'snap-p eita.state::*layers*))))
+      (loop for v in vars for x in saved do (setf (symbol-value v) x))
+      (if old-env (sb-posix:setenv "EITA_STATE_DIR" old-env 1) (sb-posix:unsetenv "EITA_STATE_DIR")))))
+
 ;;; ---------------------------------------------------------------- rounds
 ;;;
 ;;; The view by hashed key (`view-account-h`, `view-slot-h`, `view-map-storage-h`:
@@ -726,6 +829,8 @@
   (tip-freezes-stay-bounded)
   (dolist (sub '(:due :running :above :guard)) (rollback-discards-pending-base sub))
   (frontier-survives-compaction)
+  (logarithmic-segments)
+  (shallow-compaction)
   (delete-tree *dir*)
   (format t "~D rounds, ~D failures~%" rounds *fails*)
   (eita.test:finish :code (if (zerop *fails*) 0 1)))

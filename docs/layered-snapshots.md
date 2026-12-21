@@ -52,16 +52,19 @@ system. Its files are in that document's format, version 2: records keyed by has
   at most 16, beside the replay. A passed check appends the stack's **composition** to
   `anchors.sexp`; a resume loads it. The anchor interval comes from the chain; `EITA_CHECKPOINT_EVERY`
   overrides it.
-- **Compactor.** A thread folds layers. *Minor*: over 16 layers on disk, a run of eight
-  consecutive layers within a factor of eight of each other in bytes (the run with the fewest
-  bytes) is composed into one, so a composition waits for peers before it is rewritten (a block
-  is rewritten about log₈ of its depth times); with no such run and over 32 layers, the
-  fewest-bytes run of eight whatever its sizes. *Major*: the layers up to a boundary into a new
-  base, once the layers outweigh an eighth of the base; the compacted base is root-checked as a
-  plain snapshot before it replaces the old base. Neither touches the newest `reorg-depth`
-  blocks or crosses a pending anchor. Minor compaction serves the tip, where a chain with a
-  reorg window freezes a layer per block; on a chain without one (Arc) and in catch-up, major
-  compaction bounds the stack first.
+- **Compactor.** A thread folds layers. *Minor*: the disk layers outside the reorg window form
+  segments that no composition crosses: their boundaries are the pending anchors and the
+  frontier's block (the seed of the next root check). In a segment each layer holds at least
+  twice the bytes of the layers above it; from the oldest that does not, the layers up to the
+  newest are composed into one (`minor-run`). A segment of T bytes over layers of at least M
+  bytes so keeps about log₃(T/M) + 1 layers, whatever their sizes and spans: the layers below
+  the frontier become one merged layer plus a few small ones. The cost is write
+  amplification: over 20,000 single-block layers (simulated, `tests/layers.lisp`) each byte is
+  written about 12 times and the segment never holds more than 10 layers; the first
+  compaction of an old stack of mixed sizes rewrites it whole, once. *Major*: the layers up
+  to a boundary into a new base, once the layers outweigh an eighth of the base; the
+  compacted base is root-checked as a plain snapshot before it replaces the old base. Neither
+  touches the newest `reorg-depth` blocks or crosses a pending anchor.
 - **Reorg.** At the tip, a block whose parent is not the previous block starts a reorg: find the
   fork point, drop every layer above the newest boundary at or below it, pull the fact log back
   to that boundary and re-execute (`rollback-chain!`, which calls `rollback-to!`; the program

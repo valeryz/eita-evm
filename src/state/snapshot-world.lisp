@@ -38,7 +38,7 @@
    the code hash memo's key — still holds it.")
 (defvar *snap-stats* (list :acct-faults 0 :slot-faults 0 :freezes 0))
 
-(defconstant +max-layers+ 16 "Over this many layers on disk, eight of them are composed into one (`minor-run`).")
+(defconstant +max-layers+ 16 "Over twice this many layers, a minor compaction leaves GC to the next root check.")
 
 
 (defun snapshot-dir () (state-dir))
@@ -429,26 +429,20 @@
                  (format *error-output* "~&[layers] compaction ~S failed: ~A~%" (subseq job 0 1) e))))
            :name "layer compactor"))))
 
-(defun minor-run (eligible)
-  "From ELIGIBLE (the oldest layers, oldest first), of the runs of eight consecutive layers
-   within a factor of eight of each other in bytes, the one with the fewest bytes (the
-   oldest on a tie), newest first; with none and more than twice +MAX-LAYERS+ eligible, the
-   fewest-bytes run whatever its sizes (progress). NIL when nothing is due. Tiered by size,
-   not span: a composition (about eight times its inputs) waits for peers before it is
-   rewritten, and layers of mixed spans (budget freezes between quarter points, per-block
-   layers at the tip) do not starve it."
-  (when (>= (length eligible) 8)
-    (let* ((v (coerce eligible 'vector)) (bytes (map 'vector #'layer-bytes v))
-           (tiered nil) (tiered-sum nil) (any nil) (any-sum nil))
-      (loop for i from 0 to (- (length v) 8)
-            for w = (subseq bytes i (+ i 8))
-            for sum = (reduce #'+ w)
-            do (when (or (null any-sum) (< sum any-sum)) (setf any i any-sum sum))
-               (when (and (<= (reduce #'max w) (* 8 (max 1 (reduce #'min w))))
-                          (or (null tiered-sum) (< sum tiered-sum)))
-                 (setf tiered i tiered-sum sum)))
-      (let ((i (or tiered (and (> (length v) (* 2 +max-layers+)) any))))
-        (and i (reverse (coerce (subseq v i (+ i 8)) 'list)))))))
+(defun minor-run (segment)
+  "SEGMENT: consecutive disk layers, oldest first, that one composition may span (outside the
+   reorg window, across no pending anchor and not across the frontier's block). Each layer
+   should hold at least twice the bytes of the layers above it in SEGMENT; from the oldest
+   that does not, the layers up to the newest are composed into one: the run, newest first,
+   or NIL when none is due. So a segment of T bytes over layers of at least M bytes keeps
+   about log3(T/M) + 1 layers, whatever their sizes and spans (simulated over 200,000
+   single-block layers: at most 11 layers, each byte written about 14 times)."
+  (let ((v (coerce segment 'vector)) (above 0) (from nil))
+    (loop for i from (1- (length v)) downto 0
+          for bytes = (layer-bytes (aref v i))
+          do (when (and (< i (1- (length v))) (< bytes (* 2 above))) (setf from i))
+             (incf above bytes))
+    (and from (reverse (coerce (subseq v from) 'list)))))
 
 (defun compaction-step! (n pending-anchors)
   "Replay thread, between blocks: take a finished job's result into the stack, and start
@@ -486,7 +480,7 @@
            (old (reverse disk))
            (horizon (- n (reorg-window))) ; @veil compaction-step!/horizon
            (fence (and pending-anchors (reduce #'min pending-anchors))))
-      (let ((run (and (> (length disk) +max-layers+) ; @veil compaction-step!/minor-run
+      (let ((run (and disk ; @veil compaction-step!/minor-run
                       (let ((eligible (loop for l in old
                                             while (<= (eita.state.snapshot:snap-block l) horizon) collect l))
                             (seed (car (known-frontier))))
@@ -501,9 +495,9 @@
                                           (minor-run (loop while (and eligible (equal (segment (first eligible)) k))
                                                            collect (pop eligible))))))))))
         (cond
-          ;; minor (size-tiered, `minor-run`): over +max-layers+ on disk, eight consecutive
-          ;; layers of like size composed into one, never across a pending anchor or into the
-          ;; reorg window — the stack stays shallow for reads whatever the layers' spans
+          ;; minor (`minor-run`): the newest layers of a segment composed into one once they
+          ;; outweigh half the layer below them, never across a pending anchor, the
+          ;; frontier's block or into the reorg window: the stack stays shallow for reads
           (run                                  ; RUN: newest first
            (start-compaction! (list :minor run (eita.state.snapshot:snap-parent (car (last run))) ; @veil compaction-step!/minor
                                     (eita.state.snapshot:snap-block (first run)))))
