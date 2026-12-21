@@ -88,7 +88,7 @@
          (world (eita.state:make-world))
          (xfail (eita.fixtures::expected-failure (getf test :name)))
          (*rows* '()) (roots '()))
-    (sb-ext:run-program "rm" (list "-rf" *dir*) :search t)
+    (eita.state.snapshot:delete-tree *dir*)
     (ensure-directories-exist dir)
     (sb-posix:setenv "EITA_STATE_DIR" (format nil "~Atier1/" *dir*) 1)
     (eita.fixtures::set-fork! (getf test :network))
@@ -241,7 +241,7 @@
     (eita.state::stop-background!)
     (loop for v in *vars* for x in saved do (setf (symbol-value v) x))
     (if old-env (sb-posix:setenv "EITA_STATE_DIR" old-env 1) (sb-posix:unsetenv "EITA_STATE_DIR"))
-    (sb-ext:run-program "rm" (list "-rf" *dir*) :search t))
+    (eita.state.snapshot:delete-tree *dir*))
   (format t "snapshot tiers: ~S~%  time: RAM ~,1F s, over a stack ~,1F s, addresses zero ~,1F s~%  observer rows differ from RAM in: ~{~A~^, ~}~%"
           counts (/ (first time) internal-time-units-per-second) (/ (second time) internal-time-units-per-second)
           (/ (third time) internal-time-units-per-second) (subseq differ 0 (min 30 (length differ))))

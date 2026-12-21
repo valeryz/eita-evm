@@ -189,6 +189,6 @@
                             want)
                    (format t "  key bound: 3 blocks, ~D segments, the same sets~%" segs)))))))
       (delete-file mainnet)
-      (sb-ext:run-program "rm" (list "-rf" dir) :search t)))
+      (eita.state.snapshot:delete-tree dir)))
   (format t "~&readset: ~:[FAIL~;the segments are the stream's per-tx read sets, every change covered; results identical with and without observer and stream~]~%" (zerop fails))
   (eita.test:finish :code (if (zerop fails) 0 1)))
