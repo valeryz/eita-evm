@@ -222,10 +222,11 @@ A layer uses the base format with these differences:
 - `code.dat` holds only codes the stack below does not hold.
 - The manifest adds `:kind :layer :parent P`; `:state-root` is the header root at N.
 
-At open a layer gets two in-memory filters, built from `accounts.dat`:
+At open a layer gets two in-memory filters:
 
-- an address **Bloom filter** keyed by `hkey` (k = 3, 16 bits per address; `hkey` is already
-  uniform);
+- a blocked **Bloom filter** (`build-filter`: six bits in one 512-bit line, 12 bits per key)
+  over the layer's `hkey`s, the `hkey`s it WIPED and, opened for the replay's reads, its slot
+  keys `hkey ‖ hslot` (from `storage.dat`);
 - an **account-prefix bitmap** of 16^D bits (2 MB at D = 6, 8 KB at D = 4; D from §7): does
   the layer hold any account under prefix p. The root worker asks it for every dirty bucket.
 

@@ -90,8 +90,13 @@ system. Its files are in that document's format, version 2: records keyed by has
 - `MANIFEST.sexp`: as a base's, plus `:kind :layer :parent P`; `:state-root` is the header root
   at its block (what a check of the stack at N, or a base compacted to N, expects).
 
-Each layer gets a **Bloom filter** over its account keys at open (k = 3, 16 bits per key), so a
-lookup for an account the layer does not mention costs three bit tests.
+Each layer gets a **filter** at open (`build-filter`, never on disk): a blocked Bloom filter,
+the six bits of a key in one 512-bit line, 12 bits per key, outside the heap. It holds the
+layer's account keys, the accounts it WIPED and, in the replay's stack (`snap-open :slots`:
+one scan of `storage.dat` at open, on the writer's or the compactor's thread, or at resume),
+its slot keys. A lookup for a key the layer does not hold costs one cache line; a false
+positive (about 0.5 %) costs one binary search. The root checker opens its layers without
+slots.
 
 **A composition** is written in an anchor line's hash field, oldest first:
 `s4900000.4659a9fe4981dc3e+l4900000-4902000.2b53b206b9fa6058` (a base, then layers, each with its
@@ -102,7 +107,11 @@ content hash). A lone base is written as its bare hash.
 `eita.state.snapshot:view-account` / `view-slot` read disk layers and the replay's frozen RAM layers alike
 (RAM layers answer through `*foreign-layer*`): an account comes from the newest layer that
 mentions it, else the base; a slot from the newest layer that sets it, 0 at the first layer that
-wiped its account, else the base. The account is then materialized by the inclusion rule S1
+wiped its account, else the base. A slot read (`view-slot-h`) binary-searches only the layers whose
+filter admits the account and then the slot or the wipe, and stops at the first that answers:
+about one search per read however deep the stack (Lean `lookupSlot_filter`; a synthetic stack
+of 100 layers whose hot accounts are in 22 of them: 1.15 searches per read against 44.7 for
+the walk over every layer holding the account). The account is then materialized by the inclusion rule S1
 (`s1-included-p`): present iff non-empty, with storage, or marked. Faults go through these
 (`snap-fault-account`, `snap-fault-slot`).
 
@@ -214,6 +223,7 @@ The concurrent protocols behind invariants 3, 6, 7 and 8 are modelled in Veil
 | theorem | statement |
 |---|---|
 | `lookupAcct_eq`, `lookupSlot_eq` | lookup through the stack = lookup in the merged state |
+| `applyAll_filter_slot_superset`, `lookupSlot_filter` | a slot read over the layers a filter admits (every layer that sets the slot or wipes its account, and maybe others) = the read over all of them |
 | `apply_compose`, `applyAll_composeAll`, `compose_run_view` | composing a run of layers (minor compaction) leaves the view unchanged |
 | `mat_idem`, `mat_apply_mat` | S1 is idempotent and commutes with a covered layer |
 | `compact_view`, `compaction_correct` | a base compacted from base + layers, under the remaining layers, reads as the whole stack |

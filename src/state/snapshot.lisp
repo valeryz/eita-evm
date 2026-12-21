@@ -311,12 +311,15 @@
   (when m
     (ignore-errors (sb-posix:munmap (mapping-sap m) (mapping-len m)))))
 
+(defstruct (filter (:constructor %make-filter (map lines slots)))
+  map (lines 0 :type fixnum) (slots nil))                ; a layer's filter (`build-filter`)
+
 (defstruct (snap (:constructor %make-snap))
   dir block manifest
   acct slot-map code-map code-idx
   (acct-fence nil) (slot-fence nil)     ; the indexes of accounts.dat, storage.dat (their .fnc files)
   (n-accounts 0 :type fixnum) (n-slots 0 :type fixnum) (n-codes 0 :type fixnum)
-  (bloom nil))                          ; a layer's filter over its hashed keys (built at open)
+  (filter nil))                         ; a layer's filter over its keys (built at open)
 
 (defun read-manifest (dir)
   (with-open-file (in (merge-pathnames "MANIFEST.sexp" (as-dir dir)) :if-does-not-exist nil)
@@ -346,9 +349,10 @@
         (setf h (fnv64-buf h s 0 (length s)))))
     (format nil "~(~16,'0X~)" h)))
 
-(defun snap-open (dir)
+(defun snap-open (dir &key slots)
   "Map the snapshot at DIR and read its fences (accounts.fnc, storage.fnc: its writer built
-   them). A snapshot of format version 1 (raw key order) is refused."
+   them); a layer gets its filter, over its slots too with SLOTS (the replay's reader: one
+   scan of its storage.dat). A snapshot of format version 1 (raw key order) is refused."
   (let* ((dir (as-dir dir)) (m (snap-sealed-p dir)))
     (unless m (error "snapshot ~A is not complete (no manifest, or a file of the wrong size)" dir))
     (unless (eql (getf m :version) 2)
@@ -362,7 +366,7 @@
                             :slot-fence (read-fence-file (merge-pathnames "storage.fnc" dir))
                             :n-accounts (getf c :accounts) :n-slots (getf c :slots) :n-codes (getf c :codes))))
         (when (snap-layer-p s)
-          (setf (snap-bloom s) (build-bloom s)))
+          (setf (snap-filter s) (build-filter s slots)))
         (mapc #'advise-random (list (snap-acct s) (snap-slot-map s) (snap-code-map s) (snap-code-idx s)))
         s))))
 
@@ -374,7 +378,8 @@
 
 (defun snap-close (s)
   (when s
-    (dolist (m (list (snap-acct s) (snap-slot-map s) (snap-code-map s) (snap-code-idx s)))
+    (dolist (m (list (snap-acct s) (snap-slot-map s) (snap-code-map s) (snap-code-idx s)
+                     (and (snap-filter s) (filter-map (snap-filter s)))))
       (unmap m))))
 
 (defun snap-verify (s)
@@ -596,38 +601,102 @@
    (:map-slots l addr fn) -> wiped (FN (slot value) for every slot it holds)
    (:code l hash) -> octets or NIL")
 
-;;; Bloom filter over a layer's hashed keys, k = 3, about 16 bits per key: a lookup for
-;;; an account the layer does not mention (almost all of them) costs three bit tests.
-(defstruct (bloom (:constructor %make-bloom (bits mask)))
-  (bits nil :type simple-bit-vector) (mask 0 :type fixnum))
+;;; The layer filter: a blocked Bloom filter per layer snap, built at open (never on disk),
+;;; over three kinds of key: the layer's accounts (keccak(addr)), the accounts it WIPED, and,
+;;; opened for the replay's reads (`snap-open` :slots), its slots (keccak(addr) ‖
+;;; keccak(slot)). The +FILTER-K+ bits of a key lie in one 512-bit line: a lookup for a key the
+;;; layer does not hold costs one cache line. No false negatives, so a read that skips the
+;;; layers the filter rules out is the full walk's (Lean `applyAll_filter_slot_superset`); a false
+;;; positive costs a probe. The bits are outside the heap (an anonymous mapping, unmapped by
+;;; `snap-close`): *FILTER-BITS-PER-KEY* / 8 bytes per key.
+(defparameter *filter-bits-per-key* 12)
+(defconstant +filter-k+ 6)
+(defconstant +tag-account+ 0)
+(defconstant +tag-wiped+ 1)
+(defconstant +tag-slot+ 2)
 
-(declaim (inline bloom-h))
-(defun bloom-h (addr)
-  "Two hashes of the integer ADDR, from its low 160 bits (double hashing gives the three
-   probes)."
-  (let* ((lo (ldb (byte 62 0) addr)) (hi (ldb (byte 62 62) addr)) (top (ldb (byte 36 124) addr))
-         (a (ldb (byte 62 0) (* (logxor lo (* 31 top)) #x9E3779B97F4A7C15)))
-         (b (logior 1 (ldb (byte 62 0) (* (logxor hi (* 131 top)) #xC2B2AE3D27D4EB4F)))))
-    (values (ash a -11) (ash b -11))))
+(declaim (inline mix64))
+(defun mix64 (x)
+  "A 64-bit finalizer (murmur3's): every input bit reaches every output bit."
+  (declare (type (unsigned-byte 64) x) (optimize (speed 3) (safety 0)))
+  (let* ((x (logxor x (ash x -33)))
+         (x (ldb (byte 64 0) (* x #xFF51AFD7ED558CCD)))
+         (x (logxor x (ash x -33)))
+         (x (ldb (byte 64 0) (* x #xC4CEB9FE1A85EC53))))
+    (logxor x (ash x -33))))
 
-(defun bloom-add (bl addr)
-  (multiple-value-bind (a b) (bloom-h addr)
-    (dotimes (i 3) (setf (sbit (bloom-bits bl) (logand (+ a (* i b)) (bloom-mask bl))) 1))))
+(declaim (inline filter-hash))
+(defun filter-hash (tag a b)
+  "(values h g): the hashes of a key of kind TAG whose hashed parts start with the 64-bit
+   words A (the account) and B (the slot, or 0). H picks the line, G the bits in it."
+  (declare (type (unsigned-byte 64) a b) (type (integer 0 2) tag))
+  (let ((h (mix64 (logxor b (mix64 (ldb (byte 64 0) (+ a (* tag #x9E3779B97F4A7C15))))))))
+    (values h (mix64 h))))
 
-(defun bloom-maybe-p (bl addr)
-  (or (null bl)
-      (multiple-value-bind (a b) (bloom-h addr)
-        (dotimes (i 3 t)
-          (when (zerop (sbit (bloom-bits bl) (logand (+ a (* i b)) (bloom-mask bl)))) (return nil))))))
+(defun filter-probe (f h g set)
+  "SET: set the bits of the key hashed (H G) in F; else whether they are all set."
+  (declare (type (unsigned-byte 64) h g) (optimize (speed 3) (safety 0)))
+  (let ((sap (mapping-sap (filter-map f)))
+        (line (ash (* (ldb (byte 32 32) h) (the fixnum (filter-lines f))) -32)))
+    (declare (type fixnum line))
+    (dotimes (i +filter-k+ t)
+      (let* ((p (ldb (byte 9 (* 9 i)) g)) (o (+ (* 64 line) (ash p -3))) (m (ash 1 (logand p 7)))
+             (byte (sb-sys:sap-ref-8 sap o)))
+        (declare (type fixnum p o m byte))
+        (if set
+            (setf (sb-sys:sap-ref-8 sap o) (logior byte m))
+            (when (zerop (logand byte m)) (return nil)))))))
 
-(defun build-bloom (s)
-  "The filter over S's account keys (hashed: uniform already; `bloom-h` takes their low bits)."
-  (let* ((n (snap-n-accounts s))
-         (m (max 1024 (ash 1 (integer-length (* 16 n)))))
-         (bl (%make-bloom (make-array m :element-type 'bit :initial-element 0) (1- m)))
-         (sap (mapping-sap (snap-acct s))))
-    (dotimes (i n bl)
-      (bloom-add bl (sap-be sap (+ +header+ (* i +acct-rec-2+)) 32)))))
+(defun word64 (v)
+  "The first 64-bit word of the octet vector V, as `sap-ref-64` reads a record's."
+  (sb-sys:with-pinned-objects (v) (sb-sys:sap-ref-64 (sb-sys:vector-sap v) 0)))
+
+(defun key-hash (tag hkey &optional hslot)
+  "`filter-hash` of the key HKEY (an account, TAG +TAG-ACCOUNT+ or +TAG-WIPED+) or HKEY,
+   HSLOT (a slot, +TAG-SLOT+), 32 octets each."
+  (filter-hash tag (word64 hkey) (if hslot (word64 hslot) 0)))
+
+(defun scan-records (m count recsize fn)
+  "FN (sap off) for each of the COUNT records of the mapping M, front to back, its pages
+   released behind the scan."
+  (when (plusp count)
+    (advise-sequential m)
+    (let ((sap (mapping-sap m)))
+      (dotimes (i count)
+        (let ((off (+ +header+ (* i recsize))))
+          (funcall fn sap off)
+          (release-behind m off))))
+    (release-all m)))
+
+(defun build-filter (s slots)
+  "The filter of the layer S: its accounts and WIPED accounts, with SLOTS its slots too."
+  (let* ((keys (+ (snap-n-accounts s) (if slots (snap-n-slots s) 0)))
+         (lines (max 1 (ceiling (* *filter-bits-per-key* keys) 512)))
+         (len (* 64 lines))
+         (f (%make-filter (%make-mapping :sap (sb-posix:mmap nil len (logior sb-posix:prot-read sb-posix:prot-write)
+                                                             (logior sb-posix:map-private sb-posix:map-anon) -1 0)
+                                         :len len)
+                          lines slots)))
+    (flet ((add (tag a b) (multiple-value-bind (h g) (filter-hash tag a b) (filter-probe f h g t))))
+      (scan-records (snap-acct s) (snap-n-accounts s) +acct-rec-2+
+                    (lambda (sap off)
+                      (let ((a (sb-sys:sap-ref-64 sap off)))
+                        (add +tag-account+ a 0)
+                        (when (logtest +flag-wiped+ (sap-be sap (+ off 52) 4)) (add +tag-wiped+ a 0)))))
+      (when slots
+        (scan-records (snap-slot-map s) (snap-n-slots s) +slot-rec-2+
+                      (lambda (sap off) (add +tag-slot+ (sb-sys:sap-ref-64 sap off) (sb-sys:sap-ref-64 sap (+ off 32)))))))
+    f))
+
+(defun maybe-p (s h g &optional slot)
+  "S may hold the key hashed (H G): a base, or a layer whose filter does not rule it out.
+   SLOT: a slot's key; a filter without slots does not rule it out."
+  (let ((f (snap-filter s)))
+    (or (null f) (and slot (not (filter-slots f))) (filter-probe f h g nil))))
+
+(defun maybe-holds-p (s hkey &optional (tag +tag-account+) hslot)
+  "S may hold the key HKEY of kind TAG (HSLOT with +TAG-SLOT+)."
+  (multiple-value-bind (h g) (key-hash tag hkey hslot) (maybe-p s h g hslot)))
 
 ;;; The stack's disk layers and base are keyed by hashed key; its RAM layers by address and
 ;;; slot, as the world is. So the walk below asks the RAM layers by address and hands the
@@ -1131,18 +1200,13 @@
 ;;; ---------------------------------------------------------------- reading a stack
 ;;;
 ;;; By hashed key, every read a `compose-range` over the sources' runs: the layers newest
-;;; first, then the base (Lean `viewRange_acct`, `viewRange_slot`). A layer the key's Bloom
-;;; filter rules out holds no record for it, and (FieldsCover) no slot of it either.
+;;; first, then the base (Lean `viewRange_acct`, `viewRange_slot`), but for one slot
+;;; (`view-slot-h`, Lean `lookupSlot`). A layer the key's filter rules out holds no record for
+;;; it, and (FieldsCover) no slot of it either.
 
-(defun maybe-holds-p (s key)
-  "S may hold the account with the hashed key KEY (an integer): a base, or a layer whose
-   Bloom filter does not rule it out."
-  (or (not (snap-layer-p s)) (bloom-maybe-p (snap-bloom s) key)))
-
-(defun acct-flags-h (s hkey &optional (key (octets->int hkey)))
-  "(values present flags) of S's account record with key HKEY (32 octets; KEY, the same as
-   an integer)."
-  (when (maybe-holds-p s key)
+(defun acct-flags-h (s hkey)
+  "(values present flags) of S's account record with key HKEY (32 octets)."
+  (when (maybe-holds-p s hkey)
     (let ((i (find-record (snap-acct s) (snap-acct-fence s) (snap-n-accounts s) +acct-rec-2+ hkey 32)))
       (and i (values t (sap-be (mapping-sap (snap-acct s)) (+ +header+ (* i +acct-rec-2+) 52) 4))))))
 
@@ -1150,9 +1214,9 @@
   "Lean `slotFns`: the runs of HKEY's slots in [LO, HI) (64-octet keys) from each layer
    holding HKEY's account record, newest first, up to the first that WIPED it, then from
    BASE."
-  (let ((runs '()) (key (octets->int hkey)))
+  (let ((runs '()))
     (dolist (l layers)
-      (multiple-value-bind (present flags) (acct-flags-h l hkey key)
+      (multiple-value-bind (present flags) (acct-flags-h l hkey)
         (when present
           (push (snap-run l :storage lo hi (logtest +flag-wiped+ flags)) runs)
           (when (logtest +flag-wiped+ flags) (return-from slot-runs (nreverse runs))))))
@@ -1173,21 +1237,33 @@
                    :drop-zero 64)))
 
 (defun view-slot-h (layers base hkey hslot)
-  "The value of slot HSLOT of the account HKEY (32 octets each) in the view, 0 when absent."
-  (let ((v 0))
-    (compose-range (slot-runs layers base hkey (concatenate '(simple-array (unsigned-byte 8) (*)) hkey hslot) :key)
-                   (lambda (sap off) (setf v (sap-be sap (+ off 64) 32)))
-                   :drop-zero 64)
-    v))
+  "Lean `lookupSlot`: the value of slot HSLOT of the account HKEY (32 octets each) in the
+   view, 0 when absent. The newest layer holding the slot's record decides (a tombstone
+   reads 0); one that WIPED the account answers 0; else BASE. A layer is read only when its
+   filter admits the account and then the slot or the wipe (Lean
+   `applyAll_filter_slot_superset`): about one probe per read, whatever the depth."
+  (let ((key (concatenate '(simple-array (unsigned-byte 8) (*)) hkey hslot)))
+    (flet ((slot-at (s)
+             (let ((i (find-record (snap-slot-map s) (snap-slot-fence s) (snap-n-slots s) +slot-rec-2+ key 64)))
+               (and i (sap-be (mapping-sap (snap-slot-map s)) (+ +header+ (* i +slot-rec-2+) 64) 32)))))
+      (multiple-value-bind (ha ga) (key-hash +tag-account+ hkey)
+        (multiple-value-bind (hw gw) (key-hash +tag-wiped+ hkey)
+          (multiple-value-bind (hs gs) (key-hash +tag-slot+ hkey hslot)
+            (dolist (l layers (or (and base (slot-at base)) 0))
+              (when (maybe-p l ha ga)
+                (let ((v (and (maybe-p l hs gs t) (slot-at l))))
+                  (when v (return v)))
+                (when (and (maybe-p l hw gw) (logtest +flag-wiped+ (or (nth-value 1 (acct-flags-h l hkey)) 0)))
+                  (return 0))))))))))
 
 (defun lookup-account-h (layers base hkey)
   "Lean `lookupAcct` by hashed key HKEY (32 octets): (values present nonce balance codehash
    mark addr) of the newest record of the account in LAYERS (newest first) or BASE, whose
    mark is its exists-empty flag; ADDR, the record's address field (0 where an import did
    not know it)."
-  (let ((key (octets->int hkey)))
+  (multiple-value-bind (h g) (key-hash +tag-account+ hkey)
     (dolist (s (if base (append layers (list base)) layers) (values nil 0 0 +empty-code-hash+ nil 0))
-      (when (maybe-holds-p s key)
+      (when (maybe-p s h g)
         (let ((i (find-record (snap-acct s) (snap-acct-fence s) (snap-n-accounts s) +acct-rec-2+ hkey 32)))
           (when i
             (let* ((sap (mapping-sap (snap-acct s))) (off (+ +header+ (* i +acct-rec-2+))))

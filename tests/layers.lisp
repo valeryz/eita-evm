@@ -77,7 +77,8 @@
 
 (defvar *dir* (format nil "/tmp/test-layers-~D/" (sb-posix:getpid)))
 (defvar *open* '() "Snaps opened this round (closed at its end).")
-(defun open-snap (path) (car (push (snap-open path) *open*)))
+(defvar *slots* nil "Layers are opened with their filter over slots (`snap-open` :slots).")
+(defun open-snap (path) (car (push (snap-open path :slots *slots*) *open*)))
 
 (defvar *fails* 0)
 (defun check (what got want)
@@ -399,6 +400,8 @@
                    (incf bad)))
                (loop for slot below 12
                      do (unless (= (view-slot-h layers base (hk addr) (hs slot)) (gethash (cons addr slot) ms 0))
+                          (incf bad))
+                        (unless (= (walk-slot layers base (hk addr) (hs slot)) (gethash (cons addr slot) ms 0))
                           (incf bad)))
                (let ((got '()))
                  (view-map-storage-h layers base (hk addr) (lambda (k v) (push (cons k v) got)))
@@ -408,6 +411,25 @@
                                        #'oct< :key #'car))
                    (incf bad)))))
     bad))
+
+(defun walk-slot (layers base hkey hslot)
+  "The unfiltered read: `compose-range` over the runs of every layer holding the account
+   (`slot-runs`), up to the first that wiped it, then the base."
+  (let ((v 0))
+    (compose-range (slot-runs layers base hkey (concatenate '(simple-array (unsigned-byte 8) (*)) hkey hslot) :key)
+                   (lambda (sap off) (setf v (sap-be sap (+ off 64) 32)))
+                   :drop-zero 64)
+    v))
+
+(defun filter-complete-p (s)
+  "No false negatives: every account record of the layer S, every one that WIPED, and every
+   slot record (when its filter covers slots) passes S's filter."
+  (and (every (lambda (a) (let ((h (int->octets (first a) 32)))
+                            (and (maybe-holds-p s h)
+                                 (or (not (logtest +flag-wiped+ (third a))) (maybe-holds-p s h +tag-wiped+)))))
+              (records-of s :accounts))
+       (every (lambda (r) (maybe-holds-p s (int->octets (first r) 32) +tag-slot+ (int->octets (second r) 32)))
+              (records-of s :storage))))
 
 (defun records-of (s table)
   "Every record of the snap S's TABLE, decoded, in file order (a one-source compose-range)."
@@ -516,7 +538,7 @@
 
 (defvar *mutants-caught* (list :wipe 0 :tombstone 0 :mark 0))
 
-(defun one-round (r)
+(defun one-round (r &aux (*slots* (oddp r)))
   (mapc #'snap-close *open*)
   (setf *open* '())
   (delete-tree *dir*)
@@ -535,7 +557,9 @@
           (push (cons blk d) deltas)
           (push (write-layer blk n d) layers)
           (setf blk n)))
-      (dolist (l layers) (check-fences (list r :layer) l) (check-advice (list r :layer) l))
+      (dolist (l layers)
+        (check-fences (list r :layer) l) (check-advice (list r :layer) l)
+        (check (list r :filter-complete) (filter-complete-p l) t))
       (check (list r :stack-view k) (view-mismatches layers base acc sto) 0)
       (check (list r :stack-mixed k) (mixed-mismatches layers base acc sto) 0)
       (let ((d (mapcar (lambda (e) (list* (first e) (append (subseq (second e) 0 2) (list +ec+ (fourth (second e)))) (cddr e)))
@@ -578,6 +602,64 @@
                    (streamed-root nb)))))
       ;; the base before the layers: compose-range over it alone is the model's base
       (check (list r :base-kept) (view-mismatches '() base acc0 sto0) 0))))
+
+;;; The slot filter over a deep stack: a read probes the layers whose filter admits the slot
+;;; or a wipe of its account, and answers what the unfiltered walk answers.
+
+(defun probes (thunk)
+  "The binary searches (`lower-bound`: a fence descent and a search in one table) THUNK makes."
+  (let ((n 0))
+    (sb-int:encapsulate 'lower-bound 'count (lambda (f &rest args) (incf n) (apply f args)))
+    (unwind-protect (funcall thunk) (sb-int:unencapsulate 'lower-bound 'count))
+    n))
+
+(defun slot-reads (reader layers base)
+  "READER over every slot of every address, those no layer or base holds among them."
+  (loop for addr from #x1000 below (+ #x1000 40)
+        sum (loop for slot below 24 sum (funcall reader layers base (hk addr) (hs slot)))))
+
+(defun strip-wipes! (s)
+  "A mutant filter for the layer S: its accounts and slots, not its WIPED accounts."
+  (let ((f (snap-filter s)))
+    (dotimes (i (mapping-len (filter-map f))) (setf (sb-sys:sap-ref-8 (mapping-sap (filter-map f)) i) 0))
+    (dolist (a (records-of s :accounts))
+      (multiple-value-call #'filter-probe f (key-hash +tag-account+ (int->octets (first a) 32)) t))
+    (dolist (r (records-of s :storage))
+      (multiple-value-call #'filter-probe f (key-hash +tag-slot+ (int->octets (first r) 32) (int->octets (second r) 32)) t))))
+
+(defun deep-stack ()
+  "64 single-block layers over a base, then eight of them composed into one (minor
+   compaction): every layer's filter is complete, the view equals the model and the
+   unfiltered walk (`view-mismatches`), and the filtered reads make a fraction of the walk's
+   binary searches. A mutant filter without the WIPED accounts must read wrong values."
+  (let ((*dir* (format nil "~Adeep/" *dir*)) (*open* '()) (*slots* t)
+        (acc (make-hash-table)) (sto (make-hash-table :test 'equal)))
+    (delete-tree *dir*)
+    (ensure-directories-exist *dir*)
+    (apply-delta acc sto (mapcar (lambda (e) (list (first e) (second e) nil (remove 0 (fourth e) :key #'cdr))) (rand-delta)))
+    (multiple-value-bind (ma ms) (mat acc sto) (setf acc ma sto ms))
+    (let ((base (write-base 100 acc sto)) (layers '()))
+      (loop for p from 100 below 164
+            do (let ((d (rand-delta))) (apply-delta acc sto d) (push (write-layer p (1+ p) d) layers)))
+      (check :deep-complete (every #'filter-complete-p layers) t)
+      (check :deep-view (view-mismatches layers base acc sto) 0)
+      (let ((filtered (probes (lambda () (slot-reads #'view-slot-h layers base))))
+            (walk (probes (lambda () (slot-reads #'walk-slot layers base)))))
+        (format t "deep stack, 64 layers: ~D binary searches filtered, ~D unfiltered, ~D reads~%"
+                filtered walk (* 40 24))
+        (check :deep-fewer-probes (< (* 4 filtered) walk) t))
+      (let* ((run (subseq layers 20 28)) (p (snap-parent (car (last run)))) (n (snap-block (first run)))
+             (tmp (layer-tmp-path *dir* p n)) (fin (layer-path *dir* p n)))
+        (write-composed tmp 1 n "0x00" run nil :parent p)
+        (snap-publish *dir* n tmp :final fin)
+        (let ((stack (append (subseq layers 0 20) (list (open-snap fin)) (nthcdr 28 layers))))
+          (check :deep-compacted-complete (filter-complete-p (nth 20 stack)) t)
+          (check :deep-compacted-view (view-mismatches stack base acc sto) 0)
+          (mapc #'strip-wipes! (remove-if-not (lambda (l) (some (lambda (a) (logtest +flag-wiped+ (third a))) (records-of l :accounts)))
+                                              stack))
+          (check :deep-mutant-wipes-caught (plusp (view-mismatches stack base acc sto)) t))))
+    (mapc #'snap-close *open*)
+    (delete-tree *dir*)))
 
 (defun fences-at-scale ()
   "Fences over enough records to have deep top levels and kids (a contract of 3,000 slots:
@@ -718,6 +800,7 @@
   (loop for (mutant n) on *mutants-caught* by #'cddr
         do (check (list :mutant-caught mutant) (plusp n) t))
   (format t "mutants caught (rounds): ~{~(~A~) ~D~^, ~}~%" *mutants-caught*)
+  (deep-stack)
   (fences-at-scale)
   (fences-wide)
   (writer-refuses)
