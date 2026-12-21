@@ -175,6 +175,27 @@
         when (and (eql (first r) n) (eq (fourth r) t))
           collect (eita.state.snapshot:parse-composition (and (stringp (fifth r)) (fifth r)) n)))
 
+(defun reanchor-compositions! (old new)
+  "A compaction published NEW, one component holding the state of OLD (components, oldest
+   first, contiguous): every passed anchor at or above NEW's block whose composition holds
+   OLD gets a passed record of the same roots with OLD replaced by NEW (Lean
+   `compose_run_view`, `compact_view`: the same state). Without it a compaction below an
+   anchor leaves its recorded composition off disk, and no frontier seeds the next check."
+  (let* ((top (ecase (first new) (:base (second new)) (:layer (third new))))
+         (passed (loop for r in (read-anchors)
+                       when (and (eq (fourth r) t) (<= top (first r)))
+                         collect (list r (eita.state.snapshot:parse-composition
+                                          (and (stringp (fifth r)) (fifth r)) (first r)))))
+         (have (mapcar (lambda (p) (cons (first (first p)) (second p))) passed)))
+    (loop for (r comps) in passed
+          for n = (first r)
+          for at = (search old comps :test #'equal)
+          for re = (and at (cons n (append (subseq comps 0 at) (list new) (nthcdr (+ at (length old)) comps))))
+          when (and re (not (member re have :test #'equal)))
+            do (push re have)
+               (append-anchor! (list n (second r) (third r) t (eita.state.snapshot:composition-string (cdr re))))
+               (when (equal *frontier-seed* (cons n comps)) (setf *frontier-seed* re)))))
+
 (defun root-strip-0x (hex)
   (let ((h (string-downcase hex)))
     (if (and (> (length h) 2) (string= "0x" (subseq h 0 2))) (subseq h 2) h)))

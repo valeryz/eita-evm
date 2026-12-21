@@ -294,6 +294,45 @@
       (loop for v in vars for x in saved do (setf (symbol-value v) x))
       (if old-env (sb-posix:setenv "EITA_STATE_DIR" old-env 1) (sb-posix:unsetenv "EITA_STATE_DIR")))))
 
+;;; A compaction below a passed anchor: the anchor's recorded composition leaves the disk, its
+;;; state does not (Lean `compose_run_view`, `compact_view`). The anchor is recorded again over
+;;; the compacted components, so its frontier still seeds the next root check.
+(defun frontier-survives-compaction ()
+  (let* ((dir (format nil "~Areanchor/" *dir*))
+         (old-env (sb-ext:posix-getenv "EITA_STATE_DIR")))
+    (sb-ext:run-program "rm" (list "-rf" dir) :search t)
+    (ensure-directories-exist dir)
+    (sb-posix:setenv "EITA_STATE_DIR" dir 1)
+    (unwind-protect
+         (let ((*dir* dir) (*open* '()) (eita.state::*frontier-seed* :unknown)
+               (acc (make-hash-table)) (sto (make-hash-table :test 'equal)))
+           (apply-delta acc sto (list (list #x1000 (list 1 1 +ec+ nil) nil (list (cons 1 1)))))
+           (let* ((base (write-base 100 acc sto))
+                  (ls (loop for (p n) in '((100 110) (110 120) (120 130))
+                            collect (write-layer p n (big-delta n))))          ; oldest first
+                  (comps (mapcar #'component-of (cons base ls)))
+                  (tmp (layer-tmp-path dir 100 120)))
+             (eita.state::append-anchor! (list 110 "0x1" "1" t (composition-string (subseq comps 0 2))))
+             (eita.state::append-anchor! (list 130 "0x3" "3" t (composition-string comps)))
+             (ensure-directories-exist (merge-pathnames "frontier-130/" (eita.state::frontiers-dir)))
+             ;; the minor compaction of layers 110 and 120 (newest first), then the GC of its inputs
+             (write-composed tmp 1 120 "0x00" (reverse (subseq ls 0 2)) nil :parent 100)
+             (snap-publish dir 120 tmp :final (layer-path dir 100 120))
+             (let ((l12 (component-of (open-snap (layer-path dir 100 120)))))
+               (eita.state::reanchor-compositions! (subseq comps 1 3) l12)
+               (eita.state::reanchor-compositions! (subseq comps 1 3) l12)   ; idempotent
+               (dolist (s (subseq ls 0 2)) (delete-tree (snap-dir s)))
+               (let ((re (list (first comps) l12 (fourth comps))))
+                 (check :reanchor-130 (eita.state::anchor-compositions 130) (list comps re))
+                 (check :reanchor-110-untouched (eita.state::anchor-compositions 110) (list (subseq comps 0 2)))
+                 (check :reanchor-seed (eita.state::find-frontier-seed 130 (first comps)) (cons 130 re))
+                 ;; a major compaction to 120: base and the merged layer become snap-120
+                 (let ((b120 (list :base 120 "h120")))
+                   (eita.state::reanchor-compositions! (subseq re 0 2) b120)
+                   (check :reanchor-major (third (eita.state::anchor-compositions 130)) (list b120 (fourth comps)))))))
+           (mapc #'snap-close *open*))
+      (if old-env (sb-posix:setenv "EITA_STATE_DIR" old-env 1) (sb-posix:unsetenv "EITA_STATE_DIR")))))
+
 ;;; ---------------------------------------------------------------- rounds
 ;;;
 ;;; The view by hashed key (`view-account-h`, `view-slot-h`, `view-map-storage-h`:
@@ -686,6 +725,7 @@
   (gc-over-a-pile)
   (tip-freezes-stay-bounded)
   (dolist (sub '(:due :running :above :guard)) (rollback-discards-pending-base sub))
+  (frontier-survives-compaction)
   (sb-ext:run-program "rm" (list "-rf" *dir*) :search t)
   (format t "~D rounds, ~D failures~%" rounds *fails*)
   (eita.test:finish :code (if (zerop *fails*) 0 1)))

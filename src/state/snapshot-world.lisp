@@ -470,6 +470,8 @@
                (sb-thread:barrier (:write))
                (setf *layers* new)))
            (setf *retired* (append run *retired*)) ; @veil compaction-step!/retire
+           (reanchor-compositions! (reverse (mapcar #'eita.state.snapshot:component-of run))
+                                   (eita.state.snapshot:component-of composed))
            (format t "~&[layers] composed ~D layers into layer-~D-~D~%" (length run)
                    (eita.state.snapshot:snap-parent composed) (eita.state.snapshot:snap-block composed))
            ;; a backlog's GC waits: run every few blocks over a deep pile it stalls the replay
@@ -542,6 +544,10 @@
               m (and s (eita.state.snapshot:snap-block s)))
       (when s (discard-compacting-base! (format nil "block ~D is not in the stack" m))) ; @veil compaction-swap!/discard
       (return-from compaction-swap! nil))
+    ;; the anchors above M over the old base and its layers up to M are anchors over snap-M too
+    (reanchor-compositions! (mapcar #'eita.state.snapshot:component-of
+                                    (cons *base* (reverse (member m *layers* :key #'layer-block))))
+                            (eita.state.snapshot:component-of s))
     (sb-thread:with-mutex (*stack-lock*)
       (let ((gone (cons *base* (member m *layers* :key #'layer-block))) ; @veil compaction-swap!/gone
             (keep (ldiff *layers* (member m *layers* :key #'layer-block)))) ; @veil compaction-swap!/keep
