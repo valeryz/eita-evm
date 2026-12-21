@@ -181,6 +181,29 @@ theorem applyAll_filter_slot (ds : List (Delta A S F)) (s : State A S F) (a : A)
       · simp [h, hw, applyAll, apply, ih]
       · simp [h, hw, applyAll, apply]
 
+/-- **The slot filter** (`view-slot-h`): a read may skip every layer a filter rules out, if
+    the filter has no false negatives — it admits every layer that sets the slot or wipes its
+    account. False positives (layers admitted for nothing) cost a probe, not the answer. -/
+theorem applyAll_filter_slot_superset (p : Delta A S F → Bool) (ds : List (Delta A S F))
+    (s : State A S F) (a : A) (k : S)
+    (hp : ∀ d ∈ ds, ((d.slot a k).isSome || d.wiped a) = true → p d = true) :
+    (applyAll (ds.filter p) s).slot a k = (applyAll ds s).slot a k := by
+  induction ds with
+  | nil => rfl
+  | cons d ds ih =>
+    have ih := ih fun d' hd => hp d' (List.mem_cons_of_mem _ hd)
+    by_cases hpd : p d = true
+    · simp only [List.filter_cons, hpd, ite_true, applyAll, apply]
+      cases d.slot a k <;> simp [ih]
+    · have hn : ¬ (((d.slot a k).isSome || d.wiped a) = true) :=
+        fun h => hpd (hp d List.mem_cons_self h)
+      cases h : d.slot a k with
+      | some v => simp [h] at hn
+      | none =>
+        cases hw : d.wiped a
+        · simp [hpd, applyAll, apply, h, hw, ih]
+        · simp [h, hw] at hn
+
 /-- **The incremental check's dirty set** (`eita check-root --from`). Two stacks over one base
     (the anchor's composition and the checked one) read the same at an account when the layers
     that mention it are the same in both, in the same order: an account no layer of one stack
@@ -228,6 +251,12 @@ theorem lookupSlot_eq (ds : List (Delta A S F)) (b : State A S F) (a : A) (k : S
   | cons d ds ih =>
     simp only [lookupSlot, applyAll, apply]
     cases d.slot a k <;> simp [ih]
+
+/-- The reader's slot lookup over the layers a sound filter admits is the full lookup. -/
+theorem lookupSlot_filter (p : Delta A S F → Bool) (ds : List (Delta A S F)) (b : State A S F)
+    (a : A) (k : S) (hp : ∀ d ∈ ds, ((d.slot a k).isSome || d.wiped a) = true → p d = true) :
+    lookupSlot (ds.filter p) b a k = lookupSlot ds b a k := by
+  rw [lookupSlot_eq, lookupSlot_eq, applyAll_filter_slot_superset p ds b a k hp]
 
 end Algebra
 

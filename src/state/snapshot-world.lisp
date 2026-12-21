@@ -219,7 +219,7 @@
     ;; the subscribers' state at N is durable before the layer at N is (I5 with layers)
     (when (ram-layer-ready l) (funcall (ram-layer-ready l)))
     (eita.state.snapshot:snap-publish dir n tmp :final final) ; @veil write-ram-tables/publish
-    (eita.state.snapshot:snap-open final))) ; @veil write-ram-tables/open
+    (eita.state.snapshot:snap-open final :slots t))) ; @veil write-ram-tables/open
 
 (defun write-ram-snap (tmp n root p tb recs fields slots codes provenance)
   "The snapshot of the RAM table TB at TMP: P NIL, a base (zero slots dropped, S1 deciding
@@ -412,7 +412,7 @@
                                                           run nil :parent p
                                                           :provenance (format nil "eita minor compaction ~D-~D, code ~A" p n (engine-code-version)))
                                 (eita.state.snapshot:snap-publish dir n tmp :final fin) ; @veil start-compaction!/publish
-                                (list :minor run (eita.state.snapshot:snap-open fin))))) ; @veil start-compaction!/open
+                                (list :minor run (eita.state.snapshot:snap-open fin :slots t))))) ; @veil start-compaction!/open
                            (:major
                             (destructuring-bind (run n) (rest job)
                               (let ((tmp (eita.state.snapshot:snap-tmp-path dir n)))
@@ -630,7 +630,7 @@
       (let* ((path (eita.state.snapshot:component-path (snapshot-dir) c))
              (want (car (last c)))
              (s (handler-case
-                    (let* ((s (eita.state.snapshot:snap-open path))
+                    (let* ((s (eita.state.snapshot:snap-open path :slots t))
                            (got (if trust
                                     (eita.state.snapshot:snap-content-hash (eita.state.snapshot:snap-manifest s))
                                     (eita.state.snapshot:snap-verify s))))
