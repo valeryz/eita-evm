@@ -354,6 +354,6 @@
              (clear))))
     (clear)
     (ignore-errors (delete-file mainnet))
-    (sb-ext:run-program "rm" (list "-rf" dir) :search t))
+    (eita.state.snapshot:delete-tree dir))
   (format t "~&hooks: ~:[FAIL~;subscriptions deliver verified blocks, never steer; the examples' folds check out~]~%" (zerop *fails*))
   (eita.test:finish :code (if (zerop *fails*) 0 1)))

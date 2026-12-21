@@ -210,7 +210,7 @@
          (world (eita.state:make-world))
          (tag (list :reorg sub))
          (proc nil))
-    (sb-ext:run-program "rm" (list "-rf" dir) :search t)
+    (delete-tree dir)
     (ensure-directories-exist dir)
     (sb-posix:setenv "EITA_STATE_DIR" dir 1)
     (unwind-protect
@@ -300,7 +300,7 @@
 (defun frontier-survives-compaction ()
   (let* ((dir (format nil "~Areanchor/" *dir*))
          (old-env (sb-ext:posix-getenv "EITA_STATE_DIR")))
-    (sb-ext:run-program "rm" (list "-rf" dir) :search t)
+    (delete-tree dir)
     (ensure-directories-exist dir)
     (sb-posix:setenv "EITA_STATE_DIR" dir 1)
     (unwind-protect
@@ -519,7 +519,7 @@
 (defun one-round (r)
   (mapc #'snap-close *open*)
   (setf *open* '())
-  (sb-ext:run-program "rm" (list "-rf" *dir*) :search t)
+  (delete-tree *dir*)
   (ensure-directories-exist *dir*)
   (let ((acc (make-hash-table)) (sto (make-hash-table :test 'equal)))
     (apply-delta acc sto (mapcar (lambda (e) (list (first e) (second e) nil (remove 0 (fourth e) :key #'cdr))) (rand-delta)))
@@ -597,7 +597,7 @@
                          accts))
            (ns (reduce #'+ plan :key (lambda (e) (length (remove-duplicates (cdr e) :test #'equalp))))))
       (dolist (expect (list (list n ns) (list (* 4 n) (* 4 ns)) (list 100 100) (list 0 0)))
-        (sb-ext:run-program "rm" (list "-rf" dir) :search t)
+        (delete-tree dir)
         (let ((w (make-writer dir 1 1 "0x00" :expect expect)))
           (dolist (e plan)
             (dolist (sl (remove-duplicates (cdr e) :test #'equalp)) (writer-slot w (car e) sl 1))
@@ -624,7 +624,7 @@
                                     (find-record (snap-acct s) (snap-acct-fence s) (snap-n-accounts s) +acct-rec-2+ k 32))))
                  t)
           (snap-close s))))
-    (sb-ext:run-program "rm" (list "-rf" dir) :search t)))
+    (delete-tree dir)))
 
 (defun det-base (dir expect)
   "A base of 3,000 accounts with keys spread by an odd multiplier (no RNG, no hashing), every
@@ -651,7 +651,7 @@
    accounts.fnc as it was. The root gate's `verify-fences` passes on it and refuses it, as
    `snapshot-root` does, once its entries are truncated as a u32 store truncated them."
   (let ((dir (format nil "~Awide/" *dir*)) (fnc (format nil "~Awide.fnc" *dir*)))
-    (flet ((fresh () (sb-ext:run-program "rm" (list "-rf" dir) :search t))
+    (flet ((fresh () (delete-tree dir))
            (refused (fn) (handler-case (progn (funcall fn) :passed) (error () :refused))))
       (fresh)
       (check :fences-below-limit (getf (det-base dir '(0 0)) :content-hash) "635932cd195b82f2")
@@ -684,7 +684,7 @@
    zero slot in a base (S2) or a field too wide for its bytes, and accepts a zero slot in a layer."
   (let ((dir (format nil "~Awriter/" *dir*)) (k1 (int->octets 1 32)) (k2 (int->octets 2 32)))
     (flet ((refuses (tag fn &key parent)
-             (sb-ext:run-program "rm" (list "-rf" dir) :search t)
+             (delete-tree dir)
              (let ((w (make-writer dir 1 1 "0x00" :parent parent)))
                (check (list :writer tag)
                       (handler-case (progn (funcall fn w) (writer-finish w '()) :accepted)
@@ -698,7 +698,7 @@
       (refuses :base-zero-slot (lambda (w) (writer-slot w k1 k1 0) (writer-account w k1 1 0 1 0 +ec+)))
       (refuses :nonce-width (lambda (w) (writer-account w k1 1 0 (ash 1 64) 0 +ec+)))   ; never truncated
       (refuses :layer-tombstone (lambda (w) (writer-slot w k1 k1 0) (writer-account w k1 1 0 0 0 +ec+)) :parent 0))
-    (sb-ext:run-program "rm" (list "-rf" dir) :search t)))
+    (delete-tree dir)))
 
 (defun page-range-stays-inside ()
   "A release never names a page past the mapping (MADV_DONTNEED there zeroes another one)."
@@ -726,6 +726,6 @@
   (tip-freezes-stay-bounded)
   (dolist (sub '(:due :running :above :guard)) (rollback-discards-pending-base sub))
   (frontier-survives-compaction)
-  (sb-ext:run-program "rm" (list "-rf" *dir*) :search t)
+  (delete-tree *dir*)
   (format t "~D rounds, ~D failures~%" rounds *fails*)
   (eita.test:finish :code (if (zerop *fails*) 0 1)))

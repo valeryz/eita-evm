@@ -130,7 +130,7 @@
       (eita.state.root:bk-flush bk))))
 
 (defun storage-stack ()
-  (sb-ext:run-program "rm" (list "-rf" *fdir*) :search t)
+  (delete-tree *fdir*)
   (ensure-directories-exist *fdir*)
   (let* ((c #xC0FFEE) (ha (fk c 20)) (others '(#xB0B #xCAFE))
          (model (make-hash-table)) (open '()))
@@ -193,7 +193,7 @@
                                                   :prefixes (if (eq dirty :all) (loop for p below (expt 16 d) collect p) dirty))))
               (check-step (list :block b))))))
       (mapc #'snap-close open))
-    (sb-ext:run-program "rm" (list "-rf" *fdir*) :search t)))
+    (delete-tree *fdir*)))
 
 ;;; 3. the frontier the full pass writes (`eita check-root --emit-frontier`)
 
@@ -215,7 +215,7 @@
   (let* ((dir (format nil "/tmp/test-frontier-w-~D/" (sb-posix:getpid)))
          (env (sb-ext:posix-getenv "EITA_STATE_DIR")) (fdir nil) (final nil)
          (slots (make-hash-table)))
-    (sb-ext:run-program "rm" (list "-rf" dir) :search t)
+    (delete-tree dir)
     (ensure-directories-exist (format nil "~Aelsewhere/" dir))
     (ensure-directories-exist (format nil "~Astate/" dir))
     (sb-posix:symlink (format nil "~Aelsewhere" dir) (format nil "~Astate/frontiers" dir))
@@ -277,7 +277,7 @@
         (eita.state::drop-stale-rootouts!)
         (fcheck :frontier-interrupted-removed (probe-file (format nil "~A.tmp-frontier-123/" fdir)) nil)))
     (if env (sb-posix:setenv "EITA_STATE_DIR" env 1) (sb-posix:unsetenv "EITA_STATE_DIR"))
-    (sb-ext:run-program "rm" (list "-rf" dir) :search t)))
+    (delete-tree dir)))
 
 ;;; 4. the incremental check against the full pass (`snapshot-root :from`)
 
@@ -287,7 +287,7 @@
    previous frontier: the same root, counts and frontier as the full pass, the model's root."
   (let* ((dir (format nil "/tmp/test-frontier-i-~D/" (sb-posix:getpid)))
          (model (make-hash-table)) (open '()))
-    (sb-ext:run-program "rm" (list "-rf" dir) :search t)
+    (delete-tree dir)
     (ensure-directories-exist dir)
     (labels ((acct (a) (or (gethash a model) (setf (gethash a model) (list 1 0 (make-hash-table)))))
              (apply-delta (delta)
@@ -365,7 +365,7 @@
                                                               :from (list (format nil "~Anone/" dir) (comp (list b l1 l2))))
                 (subseq (model-root) 2))))
     (mapc #'snap-close open)
-    (sb-ext:run-program "rm" (list "-rf" dir) :search t)))
+    (delete-tree dir)))
 
 (random-tries)
 (storage-stack)
