@@ -16,7 +16,7 @@
 (in-package #:eita.state)
 
 ;; Defined in chains/chain-spec.lisp (the installed chain) and state/snapshot-world.lisp.
-(declaim (special *chain-spec* *compactor* *snap-stats*))
+(declaim (special *chain-spec* *compactor* *snap-stats* *base* *layers* *retired*))
 
 (defstartup *checkpoint-every*
   (let ((v (sb-ext:posix-getenv "EITA_CHECKPOINT_EVERY"))) (and v (parse-integer v)))
@@ -112,7 +112,7 @@
 
 (defparameter *pending-root* nil
   "At most one root check in flight: (block expected-hex process out-path composition
-   kind start-time) — KIND :stack (an anchor: the stack up to BLOCK) or :base (a compacted base
+   kind start-time [re-run]) — KIND :stack (an anchor: the stack up to BLOCK) or :base (a compacted base
    snap-BLOCK, which replaces the old base once it passes). Collected later, which only
    changes WHEN a mismatch stops the run.")
 (defparameter *anchor-queue* '()
@@ -272,6 +272,55 @@
           (format t "~&[anchor] block ~D retained in ~A (one per ~D blocks)~%" n root *retain-every*)
           (force-output))))))
 
+(define-condition state-files-corrupt (simple-error) ()
+  (:documentation "A root check read files that do not hash to their manifests: storage or
+   memory corruption. No verdict on the state: never a block's root mismatch."))
+
+(defun corrupt-components (comps)
+  "The components of COMPS that are not the bytes the composition names, each with what is
+   wrong: (component . text) — a file that does not hash to its manifest (`snap-verify`: its
+   path, its hash, the manifest's) or a manifest that does not hash to the composition's
+   content hash. Reads every byte of COMPS (a 206 GB base: about 14 minutes), on the thread
+   that calls it: only after a root check has failed."
+  (loop for c in comps
+        for path = (eita.state.snapshot:component-path (snapshot-dir) c)
+        for want = (car (last c))
+        for why = (handler-case
+                      (let ((got (eita.state.snapshot:snap-verify (eita.state.snapshot:snap-files path))))
+                        (and (stringp want) (plusp (length want)) (string-not-equal want got)
+                             (format nil "snapshot ~A: content hash ~A, the checked composition says ~A" path got want)))
+                    (error (e) (princ-to-string e)))
+        when why collect (cons c why)))
+
+(defun root-mismatch-corrupt (n comps kind re-run)
+  "The root check of COMPS (block N) computed another root than the expected one. NIL when
+   every file of COMPS hashes to its manifest: the mismatch is the state's. Otherwise the
+   root is of other bytes than the composition names (storage or memory corruption): it is
+   no verdict. The corrupt components' cached pages are dropped (`snap-evict`: the open snaps
+   of each, or its files alone) and the components re-read. :RETRY when they verify now (the
+   disk bytes are right, a cached page was not) and this check is not itself a RE-RUN; else
+   what is wrong, a list of texts."
+  (format t "~&[anchor] block ~D~:[~; (compacted base)~]: the root check computed another root; re-hashing the files it read against their manifests before a verdict~%"
+          n (eq kind :base))
+  (force-output)
+  (let ((bad (corrupt-components comps)))
+    (when bad
+      (format t "~&[anchor] block ~D~:[~; (compacted base)~] root MISMATCH over CORRUPT FILES, not a verdict on the state (no anchors line):~{~%  ~A~}~%"
+              n (eq kind :base) (mapcar #'cdr bad))
+      (force-output)
+      (loop for (c) in bad
+            do (mapc #'eita.state.snapshot:snap-evict
+                     (or (remove c (remove-if-not #'eita.state.snapshot:snap-p
+                                                  (list* *base* *compacting-base* (append *layers* *retired*)))
+                                 :key #'eita.state.snapshot:component-of :test-not #'equal)
+                         (list (eita.state.snapshot:snap-files (eita.state.snapshot:component-path (snapshot-dir) c))))))
+      (let ((still (corrupt-components (mapcar #'car bad))))
+        (cond (still (mapcar #'cdr still))
+              (re-run (mapcar #'cdr bad))
+              (t (format t "~&[anchor] block ~D: re-read from the disk, the files hash to their manifests (the corruption was in cached pages): the root check runs once more~%" n)
+                 (force-output)
+                 :retry))))))
+
 (defun root-check-finish! (&key force)
   "Collect the in-flight root check if it has finished (or FORCE a wait): append
    (N expected computed ok composition) to the anchors file, prune, error on mismatch.
@@ -279,7 +328,7 @@
    flight, so it is safe to call every block."
   (let ((pending *pending-root*))
     (when (and pending (or force (not (sb-ext:process-alive-p (third pending)))))
-      (destructuring-bind (n expected-hex proc out comps kind t0) pending
+      (destructuring-bind (n expected-hex proc out comps kind t0 &optional re-run) pending
         ;; a forced wait says so, then every 5 min: the replay is paused, not hung (a
         ;; root check can take 25 min, which otherwise looks like a stall)
         (loop while (sb-ext:process-alive-p proc)
@@ -314,6 +363,17 @@
             (prune-dumps!)
             (return-from root-check-finish! nil))
           (ignore-errors (delete-file out))
+          ;; a root computed over corrupt files decides nothing: re-run once when the files
+          ;; verify re-read from the disk; else a compacted base is dropped (a later compaction
+          ;; retries) and a stack stops the run, as corruption (nothing to bisect)
+          (let ((corrupt (and (not ok) (root-mismatch-corrupt n comps kind re-run))))
+            (when corrupt
+              (cond ((eq corrupt :retry) (spawn-root-check! n expected-hex comps kind t))
+                    ((eq kind :base) (discard-compacting-base! "its files do not hash to its manifest") (prune-dumps!))
+                    (t (error 'state-files-corrupt
+                              :format-control "state files CORRUPT under the root check of block ~D (last good anchor ~A): NOT a state-root mismatch, do not densify or bisect. Files it read do not hash to their manifests, and dropping their cached pages and reading them again did not settle it:~{~%  ~A~}~%No anchors line was written. Compare each file's disk bytes with its manifest (after dropping the page cache: on Linux, sync; echo 1 > /proc/sys/vm/drop_caches); if they differ, restore the component from a copy or resume from a point that does not hold it, then restart."
+                              :format-arguments (list n *last-good-anchor* corrupt))))
+              (return-from root-check-finish! nil)))
           ;; the composition rides with the verdict: resume maps only the exact bytes whose
           ;; root was checked (I3)
           (append-anchor! (list n expected-hex computed (if ok t nil) (eita.state.snapshot:composition-string comps)))
@@ -419,13 +479,13 @@
   (multiple-value-bind (seed path) (find-frontier-seed n (first comps))
     (and seed (list (namestring path) (eita.state.snapshot:composition-string (cdr seed))))))
 
-(defun spawn-root-check! (n expected-hex comps kind)
+(defun spawn-root-check! (n expected-hex comps kind &optional re-run)
   (let* ((out (namestring (root-out-path n))) (seed (root-check-seed n comps))
          (frontier (merge-pathnames (format nil "frontier-~D/" n) (frontiers-dir))))
     (setf *pending-root*
           (list n expected-hex (snapshot-root-proc (composition-dirs comps) out
                                                    (and (not (probe-file frontier)) (namestring frontier)) seed)
-                out comps kind (get-universal-time)))
+                out comps kind (get-universal-time) re-run))
     (format t "~&[anchor] block ~D: root check of ~A running in the background~@[, from ~A~]~%" n
             (eita.state.snapshot:composition-string comps) (first seed))
     (force-output)))
@@ -492,7 +552,7 @@
    unanchored resume point, where the run must not proceed on an unverified state."
   (root-check-finish! :force t)
   (spawn-root-check! n expected-hex comps :stack)
-  (root-check-finish! :force t)
+  (loop while *pending-root* do (root-check-finish! :force t))   ; twice when it re-runs (corrupt cached pages)
   (unless (member comps (anchor-compositions n) :test #'equalp)
     (error "state-root check at block ~D did not pass (see [anchor] above); refusing to run on an unverified state" n)))
 

@@ -76,6 +76,13 @@ system. Its files are in that document's format, version 2: records keyed by has
   at least every five minutes, every block at the tip) unless a root check above the floor
   failed. Such a layer is resumed as the run left it: its base root-checked, its root the
   header's (another branch's layer is deleted), its own root check queued in the background.
+  A root check that computes another root first re-hashes every file of the composition it
+  read against its manifest (`corrupt-components`; only then: it reads every byte). A file
+  that does not hash to its manifest means the root was computed over corrupt bytes: no
+  verdict and no anchors line. The file's cached pages are dropped and it is re-read; if it
+  then verifies (the disk bytes were right, a cached page was not) the check runs once more,
+  otherwise the run stops with an error that names the file (a compacted base is discarded
+  instead and compacted again later). Only a mismatch over files that verify is the state's.
   GC deletes what no kept point is made of (the restart point is always kept). The replay runs that rule
   (`prune-dumps!` → `recovery.lisp`'s `run-gc`) at startup, after every root check and after
   every minor compaction.

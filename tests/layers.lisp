@@ -295,6 +295,96 @@
       (loop for v in vars for x in saved do (setf (symbol-value v) x))
       (if old-env (sb-posix:setenv "EITA_STATE_DIR" old-env 1) (sb-posix:unsetenv "EITA_STATE_DIR")))))
 
+;;; A root check that read files which do not hash to their manifests gave no verdict
+;;; (`root-check-finish!`): corruption is reported as such, naming the file, and never as
+;;; the state-root mismatch an operator bisects.
+(defun mismatch-over-corrupt-files (sub)
+  "A finished root check of base 100 + layers 110, 120 printed another root than expected.
+   SUB :intact — every file hashes to its manifest: the mismatch stands (the failed anchors
+   line, the densify+bisect error). :disk — one byte of layer 110's storage.dat differs and
+   stays so: a STATE-FILES-CORRUPT error naming the file, no anchors line. :cache and
+   :cache-mismatch — the byte is right again once the pages are dropped (`snap-evict` wrapped
+   to restore it: a bit flipped in a cached page cannot be made on demand): the check runs
+   once more, here a stand-in for `eita check-root` that prints the expected root (the anchor
+   passes) or the wrong one again (now over intact files: the mismatch stands). :base — the
+   check was a compacted base's (snap-120) and its byte stays wrong: the base is discarded,
+   the run goes on."
+  (let* ((dir (format nil "~Acorrupt-~(~A~)/" *dir* sub))
+         (old-env (sb-ext:posix-getenv "EITA_STATE_DIR"))
+         (tag (list :corrupt sub)) (out (format nil "~Astate-120.rootout" dir))
+         (evict #'snap-evict) (checker #'eita.state::snapshot-root-proc))
+    (delete-tree dir)
+    (ensure-directories-exist dir)
+    (sb-posix:setenv "EITA_STATE_DIR" dir 1)
+    (unwind-protect
+         (let ((*dir* dir) (*open* '()) (acc (make-hash-table)) (sto (make-hash-table :test 'equal)))
+           (apply-delta acc sto (list (list #x1000 (list 1 1 +ec+ nil) nil (list (cons 1 1)))))
+           (let* ((base (write-base 100 acc sto))
+                  (ls (loop for (p n) in '((100 110) (110 120)) collect (write-layer p n (big-delta n))))
+                  (cb (when (eq sub :base)
+                        (write-composed (snap-tmp-path dir 120) 1 120 "0x00" (reverse ls) base)
+                        (snap-publish dir 120 (snap-tmp-path dir 120))
+                        (snap-open (snap-path dir 120))))
+                  (victim (or cb (first ls)))
+                  (file (merge-pathnames "storage.dat" (snap-dir victim)))
+                  (comps (mapcar #'component-of (if cb (list cb) (cons base ls))))
+                  (flipped nil))
+             (labels ((flip ()
+                        (with-open-file (f file :direction :io :element-type '(unsigned-byte 8) :if-exists :overwrite)
+                          (file-position f +header+)
+                          (let ((b (read-byte f))) (file-position f +header+) (write-byte (logxor b 1) f)))
+                        (setf flipped (not flipped)))
+                      (checked (root)   ; a checker that has exited, its root line printed
+                        (with-open-file (o out :direction :output :if-exists :supersede)
+                          (format o "CL trie root : ~A~%" root))
+                        (sb-ext:run-program "/bin/sh" '("-c" "exit 0")))
+                      (finish ()
+                        (handler-case (eita.state::root-check-finish! :force t) (error (e) e)))
+                      (bisect-p (r) (and (typep r 'error) (search "densify+bisect" (princ-to-string r)) t)))
+               (progv '(eita.state::*base* eita.state::*layers* eita.state::*retired* eita.state::*compacting-base*
+                        eita.state::*base-check-due* eita.state::*anchor-queue* eita.state::*compactor*
+                        eita.state::*compactor-job* eita.state::*compactor-result* eita.state::*last-good-anchor*
+                        eita.state::*frontier-seed* eita.state::*pending-root*)
+                   (list base (reverse ls) '() cb nil '() nil nil nil 100 nil
+                         (list 120 "0x11" (checked "22") out comps (if cb :base :stack) (get-universal-time)))
+                 (unless (eq sub :intact) (flip))
+                 (when (member sub '(:cache :cache-mismatch))
+                   (setf (fdefinition 'snap-evict) (lambda (s) (when flipped (flip)) (funcall evict s))
+                         (fdefinition 'eita.state::snapshot-root-proc)
+                         (lambda (&rest args) (declare (ignore args)) (checked (if (eq sub :cache) "11" "22")))))
+                 (let ((r (finish)))
+                   (ecase sub
+                     (:intact
+                      (check (list tag :bisect) (bisect-p r) t)
+                      (check (list tag :failed-line) (mapcar #'fourth (eita.state::read-anchors)) '(nil)))
+                     (:disk
+                      (check (list tag :condition) (typep r 'eita.state::state-files-corrupt) t)
+                      (check (list tag :names-the-file)
+                             (and (typep r 'error) (search (format nil "~A: storage.dat has FNV" (snap-dir victim)) (princ-to-string r)) t) t)
+                      (check (list tag :no-bisect) (bisect-p r) nil)
+                      (check (list tag :no-line) (eita.state::read-anchors) nil)
+                      (check (list tag :nothing-pending) eita.state::*pending-root* nil))
+                     ((:cache :cache-mismatch)
+                      (check (list tag :no-error) r nil)
+                      (check (list tag :re-run) (and eita.state::*pending-root* (cdddr (cdr eita.state::*pending-root*)))
+                             (list comps :stack (seventh eita.state::*pending-root*) t))
+                      (check (list tag :no-line-yet) (eita.state::read-anchors) nil)
+                      (let ((r2 (finish)))
+                        (if (eq sub :cache)
+                            (progn (check (list tag :passes) r2 t)
+                                   (check (list tag :passed-line) (mapcar #'fourth (eita.state::read-anchors)) '(t))
+                                   (check (list tag :last-good) eita.state::*last-good-anchor* 120))
+                            (progn (check (list tag :second-mismatch-stands) (bisect-p r2) t)
+                                   (check (list tag :failed-line) (mapcar #'fourth (eita.state::read-anchors)) '(nil))))))
+                     (:base
+                      (check (list tag :no-error) r nil)
+                      (check (list tag :base-discarded) (list eita.state::*compacting-base* (probe-file (snap-path dir 120))) '(nil nil))
+                      (check (list tag :no-line) (eita.state::read-anchors) nil)
+                      (check (list tag :stack-kept) (snap-block eita.state::*base*) 100)))))))
+           (mapc #'snap-close *open*))
+      (setf (fdefinition 'snap-evict) evict (fdefinition 'eita.state::snapshot-root-proc) checker)
+      (if old-env (sb-posix:setenv "EITA_STATE_DIR" old-env 1) (sb-posix:unsetenv "EITA_STATE_DIR")))))
+
 ;;; A compaction below a passed anchor: the anchor's recorded composition leaves the disk, its
 ;;; state does not (Lean `compose_run_view`, `compact_view`). The anchor is recorded again over
 ;;; the compacted components, so its frontier still seeds the next root check.
@@ -928,6 +1018,7 @@
   (gc-over-a-pile)
   (tip-freezes-stay-bounded)
   (dolist (sub '(:due :running :above :guard)) (rollback-discards-pending-base sub))
+  (dolist (sub '(:intact :disk :cache :cache-mismatch :base)) (mismatch-over-corrupt-files sub))
   (frontier-survives-compaction)
   (logarithmic-segments)
   (shallow-compaction)

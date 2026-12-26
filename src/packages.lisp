@@ -128,7 +128,7 @@
            #:int->octets #:key-range #:layer-path #:layer-tmp-path #:lookup-account #:lookup-account-h
            #:make-run #:make-writer #:mapping-sap #:octets->int #:parse-composition #:read-manifest #:release-range #:s1-included-p #:sap-be
            #:snap #:snap-acct #:snap-block #:snap-close #:snap-code #:snap-content-hash
-           #:snap-dir #:snap-kind-p #:snap-layer-p #:snap-manifest #:snap-map-codes
+           #:snap-dir #:snap-evict #:snap-files #:snap-kind-p #:snap-layer-p #:snap-manifest #:snap-map-codes
            #:snap-n-accounts #:snap-n-codes #:snap-n-slots #:snap-open #:snap-p #:snap-parent
            #:snap-path #:snap-publish #:snap-run #:snap-sealed-p #:snap-slot-map
            #:snap-tmp-path #:snap-verify #:verify-fences #:view-account #:view-account-h #:view-code
