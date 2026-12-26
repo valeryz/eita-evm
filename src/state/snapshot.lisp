@@ -401,6 +401,29 @@
             (error "snapshot ~A: ~A has FNV ~(~16,'0X~), manifest says ~A" (snap-dir s) name h fnv)))))
     (snap-content-hash m)))
 
+(defun snap-files (dir)
+  "The snapshot at DIR as its manifest alone, nothing mapped: what `snap-verify` and
+   `snap-evict` need of one this process may not have open."
+  (%make-snap :dir (as-dir dir) :manifest (read-manifest dir)))
+
+(defun snap-evict (s)
+  "Drop the pages of S's files from this process's mappings and (Linux) from the page cache
+   (POSIX_FADV_DONTNEED drops a clean page no process maps), so that the next read comes from
+   the disk: a bit flipped in a cached page of a file whose disk bytes are right goes with the
+   page. Advice only, nothing is promised: `snap-verify` afterwards says what the bytes are.
+   Elsewhere (Darwin has no such call) only the mappings are released."
+  (dolist (m (list (snap-acct s) (snap-slot-map s) (snap-code-map s) (snap-code-idx s)))
+    (when m (release-range m 0 (mapping-len m))))
+  #+linux
+  (dolist (f (getf (snap-manifest s) :files))
+    (let ((fd (sb-posix:open (namestring (merge-pathnames (first f) (snap-dir s))) sb-posix:o-rdonly)))
+      (unwind-protect
+           (sb-alien:alien-funcall
+            (sb-alien:extern-alien "posix_fadvise" (function sb-alien:int sb-alien:int sb-alien:long
+                                                             sb-alien:long sb-alien:int))
+            fd 0 0 4)                   ; the whole file, POSIX_FADV_DONTNEED
+        (sb-posix:close fd)))))
+
 ;;; key comparison: KEY is an octet vector; the record key is at SAP+OFF
 (declaim (inline cmp-key))
 (defun cmp-key (key sap off n)

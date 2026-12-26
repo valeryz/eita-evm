@@ -385,8 +385,8 @@
       (handler-case (if p (eita.state::root-check-finish! :force t) (eita.state::root-check-poll! n))
         (error (e)
           ;; this block's own check: a mismatch is its verdict; anything else (a compacted
-          ;; base's check, the writer, a compaction) is ours, and stops the run
-          (if (and p (eq (sixth p) :stack) (eql (first p) n))
+          ;; base's check, the writer, a compaction, corrupt state files) is ours, and stops the run
+          (if (and p (eq (sixth p) :stack) (eql (first p) n) (not (typep e 'eita.state::state-files-corrupt)))
               (return (values :mismatch (princ-to-string e)))
               (error e))))
       (cond ((eql eita.state::*last-good-anchor* n) (return :valid))

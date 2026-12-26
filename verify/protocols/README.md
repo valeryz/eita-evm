@@ -111,7 +111,12 @@ row, each within `reorg-window` of the block being run, can reach below M.
   because its verdict is dropped).
 - Abstractions: GC may delete any unpinned component (`gc-files` not modelled); `rm -rf` of
   one directory is one step; the minor-run size tiers, the pending-anchor fence and the anchor
-  queue are not modelled (they decide which runs and checks happen, not their safety).
+  queue are not modelled (they decide which runs and checks happen, not their safety). A root
+  check whose mismatch is over corrupt files (`root-mismatch-corrupt`) has no action of its
+  own: re-run over the same composition it is the check still running (`rc_exit` later, the
+  same pins); a stack's stops the run like a mismatch; a compacted base's is
+  `discard-compacting-base!`, which the models take only from `rollback-to!` and a refused
+  swap.
 
 ## Running
 
